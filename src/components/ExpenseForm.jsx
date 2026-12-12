@@ -39,7 +39,7 @@ function getTodayInputValue() {
 /**
  * @param {Object} props
  * @param {Array<{id: string, name: string}>} props.members - Trip members eligible as payer/split participants. An empty list disables every field and shows a prompt to add a member first.
- * @param {(payload: {description: string, amount: number, expense_date: string, paid_by: string, split_type: string, splits: Array<{member_id: string, share_amount: number}>}) => Promise<void>} props.onAddExpense - Called on submit with amounts already coerced to `Number`. The form resets (except `paidBy`, which is left as-is) once this resolves - it is not wrapped in try/catch here, so a rejection would propagate; in practice `App.jsx`'s `handleAddExpense` always resolves and reports errors itself via `setError`.
+ * @param {(payload: {description: string, amount: number, expense_date: string, paid_by: string, split_type: string, splits: Array<{member_id: string, share_amount: number}>}) => Promise<boolean>} props.onAddExpense - Called on submit with amounts already coerced to `Number`. If it resolves to `false` (a failed save) the form keeps what was typed; otherwise the fields reset (except `paidBy`). It is not wrapped in try/catch here, so a rejection would propagate; `App.jsx`'s `handleAddExpense` never rejects - it reports errors itself via `setError` and returns `false`.
  * @param {boolean} props.canAddExpenses - Disables every field and the submit button, and shows an explanatory message, when `false`.
  */
 export default function ExpenseForm({ members, onAddExpense, canAddExpenses }) {
@@ -120,7 +120,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses }) {
       ? buildEqualSplits(selectedMemberIds, amount)
       : manualSplits.map((item) => ({ ...item, share_amount: Number(item.share_amount || 0) }));
 
-    await onAddExpense({
+    const saved = await onAddExpense({
       description,
       amount: Number(amount),
       expense_date: expenseDate,
@@ -128,6 +128,9 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses }) {
       split_type: splitType,
       splits
     });
+
+    // Keep what the user typed if the save failed (App.jsx shows the error).
+    if (saved === false) return;
 
     setDescription('');
     setAmount('');
