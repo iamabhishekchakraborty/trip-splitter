@@ -258,7 +258,7 @@ Use the buttons in the group header:
 2. **Share**: each active invite shows a link of the form `https://<your-app>/?invite=<token>` with two actions:
    - **Copy** copies the link.
    - **Share via WhatsApp** opens WhatsApp with a ready-to-send message via the public `wa.me` link scheme. No API key, backend call or third-party account is involved; the sender presses send in WhatsApp.
-3. **Join**: opening the link pre-fills the token. If the user is already signed in they join immediately. Otherwise they sign in with a magic link; the invite token is carried through the sign-in redirect and accepted automatically afterwards. A token can also be pasted into Join group > Accept invitation.
+3. **Join**: opening the link pre-fills the token. If the user is already signed in they join immediately. Otherwise they sign in with a magic link; the invite token is carried through the sign-in redirect and accepted automatically afterwards. You can also paste the invite link, or just its token, into Join group > Accept invitation.
 
 Rules:
 
@@ -294,7 +294,7 @@ Safeguards:
 
 - The last owner of a group can never be removed or demoted. This is enforced by the database; the UI also disables the role dropdown for a sole owner.
 - Users cannot change their own role or remove themselves from the Group access panel.
-- Role changes and removals ask for confirmation. Promoting someone to `owner` shows a stronger warning.
+- Role changes and removals ask for confirmation. Promoting someone to `owner` shows a stronger warning that explains they get full owner powers and that you stay an owner too (promoting does not demote you).
 - Removing a user revokes their access to the group. Their member record (the name used in past expenses) is kept so history and balances stay intact.
 - Anyone signed in can claim a legacy "unowned" group once; after that, only group users have access.
 
@@ -526,6 +526,18 @@ Consider Supabase Pro and/or Vercel Pro when one or more conditions are consiste
 ## Testing
 
 Validate every change on localhost first, then push. Use at least two accounts (an owner and a member) for the full plan.
+
+### Automated invitation database tests
+
+The invitation acceptance regression tests exercise both definitions in `supabase/schema.sql` and `supabase/live_db_patch_invitations.sql`. They run in a transaction and roll back all schema and fixture changes. Run them only against the default local Supabase database, never a hosted project:
+
+```powershell
+supabase init
+supabase start
+psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f "supabase\manual-tests\accept_trip_invitation.sql"
+```
+
+Supabase CLI, Docker Desktop, and `psql` are required. The test script refuses a database other than `postgres` or a TLS connection.
 
 ### Localhost testing guide
 
@@ -927,6 +939,10 @@ NOTIFY pgrst, 'reload schema';
 2. Check `.env` (or the Vercel environment variables): correct project URL, no trailing slash, `anon` key, and a restart/redeploy after editing.
 3. Check that the Supabase project is not paused (free-tier projects can pause after inactivity).
 4. Make sure your site URL is in Supabase > Authentication > URL Configuration.
+
+### If you see: `Invitation not found`
+
+The text you pasted does not match any invitation. Paste the whole invite link, or just its token (the part after `?invite=`), with nothing else around it. If it still fails, check the invitation was not revoked and was copied completely; owners/admins can compare it with the `token` column of `trip_invitations`.
 
 ### If you see: `You are already a member of that group`
 

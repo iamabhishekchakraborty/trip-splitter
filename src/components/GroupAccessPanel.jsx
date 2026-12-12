@@ -46,7 +46,7 @@ function formatDateTime(value) {
  * @param {Array<{user_id: string, role: string, display_name?: string, email?: string, created_at: string}>} props.memberships - Rendered with the caller's own row pinned first, then by join date.
  * @param {Array<{id: string, token: string, role: string, invited_email?: string, expires_at: string, accepted_at?: string}>} props.invites - Active invites (see file header for what "active" means here).
  * @param {Array<Object>} [props.pastInvites] - Used/expired invites, shown collapsed behind a "Show invite history" toggle.
- * @param {(details: {invited_email: string|null, role: string}) => Promise<void>} props.onCreateInvite
+ * @param {(details: {invited_email: string|null, role: string}) => Promise<boolean>} props.onCreateInvite
  * @param {(userId: string) => void} props.onRemoveMember
  * @param {(userId: string, newRole: string) => void} props.onUpdateRole
  */
@@ -82,17 +82,19 @@ export default function GroupAccessPanel({
     [memberships, currentUserId]
   );
 
-  /** Create-invite submit: admin/owner only (a plain member's submit is ignored). Shows the busy state while `onCreateInvite` runs, passing the trimmed email (or `null` when blank) and the chosen role, then resets the form fields whether or not creation succeeded - `App.jsx` reports failures in a banner, not here. */
+  /** Create-invite submit: admin/owner only (a plain member's submit is ignored). Shows the busy state while `onCreateInvite` runs, passing the trimmed email (or `null` when blank) and the chosen role, then resets the form fields unless that resolves to `false` - when creation fails `App.jsx` shows the error and the typed email is kept. */
   async function handleInviteSubmit(e) {
     e.preventDefault();
     if (!isAdmin) return;
 
     setBusyInvite(true);
     try {
-      await onCreateInvite({
+      const created = await onCreateInvite({
         invited_email: inviteEmail.trim() || null,
         role: inviteRole
       });
+      // Keep what was typed if creation failed (App.jsx shows the error).
+      if (created === false) return;
       setInviteEmail('');
       setInviteRole('member');
     } finally {
@@ -104,11 +106,10 @@ export default function GroupAccessPanel({
    * Frontend-side guards before calling `onUpdateRole`, in order: block
    * demoting the sole remaining owner, block changing your own role at
    * all, then (for an actual change) a `window.confirm` - a stronger
-   * one when the new role is `'owner'`. That stronger text says the
-   * caller "will be demoted to admin", but nothing on the server does
-   * that: `update_trip_member_role` changes only the target's row, so
-   * after promoting someone both people are owners (a known mismatch
-   * between the wording and the behavior). See the file header: these
+   * one when the new role is `'owner'`, which explains that the person gets
+   * full owner powers and that the caller stays an owner too
+   * (`update_trip_member_role` changes only the target's row, so after
+   * promoting someone both people are owners). See the file header: these
    * checks mirror, but do not replace, the server-side enforcement.
    */
   function handleRoleChange(membership, newRole) {
@@ -128,7 +129,7 @@ export default function GroupAccessPanel({
 
     if (newRole === 'owner') {
       const confirmed = window.confirm(
-        `Transfer ownership to ${label}?\n\nThey will become the owner and you will be demoted to admin. This cannot be undone without their cooperation.`
+        `Make ${label} an owner?\n\nOwners have full control of the group: they can change anyone's role - including yours - and remove users. You will remain an owner as well.`
       );
       if (!confirmed) return;
     } else if (newRole !== membership.role) {

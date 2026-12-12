@@ -226,6 +226,21 @@ function getFriendlyErrorMessage(errorLike) {
 }
 
 /**
+ * Today's date as `YYYY-MM-DD` in the user's local time zone - the same value
+ * `ExpenseForm` uses for its default date. (`new Date().toISOString()` would
+ * give the UTC date instead, which is a day behind for a few hours after local
+ * midnight in time zones ahead of UTC, such as India.)
+ *
+ * @returns {string}
+ */
+function getLocalDateString() {
+  const today = new Date();
+  const month = String(today.getMonth() + 1).padStart(2, '0');
+  const day = String(today.getDate()).padStart(2, '0');
+  return `${today.getFullYear()}-${month}-${day}`;
+}
+
+/**
  * Root component. Takes no props. Renders the page shell (header and
  * banners) and, once data has loaded, either the home view or the open
  * group.
@@ -863,11 +878,14 @@ export default function App() {
    * any other query or hash are not preserved. The redirect URL must be
    * allowed under Supabase > Authentication > URL Configuration.
    *
+   * Resolves `true` if the email was sent and `false` if not (an error
+   * banner is set), so `AuthPanel` can keep the typed address for a retry.
+   *
    * @param {string} email
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async function handleSendOtp(email) {
-    if (isLocalMode) return;
+    if (isLocalMode) return false;
     setError('');
     setInfo('');
 
@@ -883,10 +901,11 @@ export default function App() {
 
     if (otpError) {
       setError(getFriendlyErrorMessage(otpError));
-      return;
+      return false;
     }
 
     setInfo(`Magic link sent to ${email}. Open your inbox to continue.`);
+    return true;
   }
 
   /**
@@ -1092,12 +1111,15 @@ export default function App() {
    *   database's own message. On success it refreshes the home list and
    *   then opens the new trip.
    *
-   * Known issue: it sets a "Group created" message before opening the
-   * trip, and opening a trip clears the banners, so that message is not
-   * actually seen.
+   * On success it shows "Group created. You are the owner." once the new
+   * trip is open (the message is set after the reloads, because opening
+   * a trip clears the banners).
+   *
+   * Resolves `true` if the group was created, `false` if it failed (an
+   * error banner is set), so `HomeView` can keep the typed name.
    *
    * @param {string} name
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async function handleAddTrip(name) {
     setError('');
@@ -1107,15 +1129,16 @@ export default function App() {
       try {
         const trip = addLocalTrip(name);
         await loadTripData(trip.id, trip);
+        return true;
       } catch (localError) {
         setError(localError.message);
+        return false;
       }
-      return;
     }
 
     if (!session?.user) {
       setError('Sign in before creating a group.');
-      return;
+      return false;
     }
 
     const { data: trip, error: tripError } = await supabase.rpc('create_trip_with_owner', {
@@ -1124,12 +1147,14 @@ export default function App() {
 
     if (tripError) {
       setError(getFriendlyErrorMessage(tripError));
-      return;
+      return false;
     }
 
-    setInfo('Group created. You are the owner.');
     await loadHomeData();
     await loadTripData(trip.id, { ...trip, accessRole: 'owner' });
+    // Set after the reloads: loadTripData clears the banners when it starts.
+    setInfo('Group created. You are the owner.');
+    return true;
   }
 
   /**
@@ -1224,17 +1249,21 @@ export default function App() {
    * revocation and the email restriction - is decided by the database
    * function, not here.
    *
-   * Known issue: the "Invitation accepted" message is cleared when the
-   * trip opens, so it is not actually seen.
+   * On success the "Invitation accepted." message is set after the trip
+   * has opened (opening a trip clears the banners).
+   *
+   * Resolves `true` when the token is finished with (accepted, or one of
+   * the soft outcomes above) and `false` on a real error, so
+   * `InviteAcceptPanel` keeps the token for another try.
    *
    * @param {string} token
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async function handleAcceptInvite(token) {
-    if (isLocalMode) return;
+    if (isLocalMode) return false;
     if (!session?.user) {
       setError('Sign in before accepting invites.');
-      return;
+      return false;
     }
 
     setError('');
@@ -1250,21 +1279,23 @@ export default function App() {
       if (msg.includes('already a member')) {
         setInfo('You are already a member of that group - open it from your list. The invitation was not used.');
         await loadHomeData();
-        return;
+        return true;
       }
       // Already used, either by this user earlier or by someone else.
       if (msg.includes('already used') || msg.includes('already accepted')) {
         setInfo('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
         await loadHomeData();
-        return;
+        return true;
       }
       setError(getFriendlyErrorMessage(inviteError));
-      return;
+      return false;
     }
 
-    setInfo('Invitation accepted.');
     await loadHomeData();
     if (tripId) await loadTripData(tripId);
+    // Set after the reloads: loadTripData clears the banners when it starts.
+    setInfo('Invitation accepted.');
+    return true;
   }
 
   /**
@@ -1277,38 +1308,42 @@ export default function App() {
    *   and shown.
    * - Supabase mode: inserts into `members`. Names are unique within a
    *   trip, so a duplicate fails with the database's message.
-   * The trip is reloaded afterwards.
+   * The trip is reloaded afterwards. Resolves `true` if the member was
+   * added and `false` if it failed (an error banner is set), so
+   * `MembersPanel` can keep the typed name.
    *
    * @param {string} name
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async function handleAddMember(name) {
     if (!selectedTripId) {
       setError('Create or select a trip before adding members.');
-      return;
+      return false;
     }
 
     if (!isAdmin) {
       setError('Only owner/admin can add members.');
-      return;
+      return false;
     }
 
     if (isLocalMode) {
       try {
         addLocalMember(selectedTripId, name);
         await loadTripData(selectedTripId);
+        return true;
       } catch (localError) {
         setError(localError.message);
+        return false;
       }
-      return;
     }
 
     const { error: memberError } = await supabase.from('members').insert({ trip_id: selectedTripId, name });
     if (memberError) {
       setError(getFriendlyErrorMessage(memberError));
-      return;
+      return false;
     }
     await loadTripData(selectedTripId);
+    return true;
   }
 
   /**
@@ -1355,38 +1390,40 @@ export default function App() {
    * mode, through `saveExpenseWithRpc` otherwise) and reloads the trip.
    * After a failed save nothing is reloaded.
    *
-   * It resolves without a value in every case, so the caller cannot tell
-   * success from failure - `ExpenseForm` clears its fields either way.
+   * Resolves `true` once the expense is saved and `false` if a check or
+   * the save failed (an error banner is set), so `ExpenseForm` keeps what
+   * was typed.
    *
    * @param {Object} payload - Same shape as the payload of {@link saveExpenseWithRpc}.
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async function handleAddExpense(payload) {
     if (!selectedTripId) {
       setError('Create or select a trip before adding expenses.');
-      return;
+      return false;
     }
 
     const totalSplit = payload.splits.reduce((sum, item) => sum + Number(item.share_amount || 0), 0);
     if (Math.abs(totalSplit - payload.amount) > 0.01) {
       setError('Split total must match expense amount.');
-      return;
+      return false;
     }
 
     if (!canAddExpenses) {
       setError('Join this group before adding expenses.');
-      return;
+      return false;
     }
 
     if (isLocalMode) {
       addLocalExpense(selectedTripId, payload);
       await loadTripData(selectedTripId);
-      return;
+      return true;
     }
 
     const didSave = await saveExpenseWithRpc(payload);
-    if (!didSave) return;
+    if (!didSave) return false;
     await loadTripData(selectedTripId);
+    return true;
   }
 
   /**
@@ -1398,13 +1435,9 @@ export default function App() {
    * recipient, and `is_settlement: true`. The trip is reloaded
    * afterwards.
    *
-   * The expense is dated with the UTC date, which can be a day behind
-   * the local date for a few hours after local midnight in time zones
-   * ahead of UTC (for example India).
-   *
-   * Known issue: in Supabase mode the "Settlement recorded" message is
-   * set before the reload and cleared by it, so it is not seen; the
-   * local-mode path sets it after the reload and does show it.
+   * The expense is dated with the user's local date
+   * (`getLocalDateString`). The "Settlement recorded." message is set
+   * after the trip reload, because the reload clears the banners.
    *
    * @param {{from: string, to: string, fromId: string, toId: string, amount: number}} settlement - One item of the suggested-transfers list (`simplifySettlements`).
    * @returns {Promise<void>}
@@ -1435,7 +1468,7 @@ export default function App() {
       amount: settlement.amount,
       paid_by: settlement.fromId,
       split_type: 'manual',
-      expense_date: new Date().toISOString().slice(0, 10),
+      expense_date: getLocalDateString(),
       is_settlement: true,
       splits: [{ member_id: settlement.toId, share_amount: settlement.amount }]
     };
@@ -1449,8 +1482,9 @@ export default function App() {
 
     const didSave = await saveExpenseWithRpc(payload);
     if (!didSave) return;
-    setInfo('Settlement recorded.');
     await loadTripData(selectedTripId);
+    // Set after the reload: loadTripData clears the banners when it starts.
+    setInfo('Settlement recorded.');
   }
 
   /**
@@ -1604,18 +1638,20 @@ export default function App() {
    * RPC enforces it too). The invitation expires after 7 days, the RPC's
    * default.
    *
-   * Known issue: the info message carrying the new link is cleared by
-   * the reload, so it is not seen; the link is still in the Active
-   * invites list.
+   * After the reload it shows an info message carrying the new link (set
+   * afterwards because the reload clears the banners); the link is also
+   * in the Active invites list. Resolves `true` if the invitation was
+   * created and `false` if not (an error banner is set), so the invite
+   * form can keep what was typed.
    *
    * @param {{invited_email: string|null, role: string}} details - `invited_email` restricts who can accept it (`null` allows any signed-in user); `role` is `'member'` or `'admin'`.
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>}
    */
   async function handleCreateInvite({ invited_email, role }) {
-    if (!selectedTripId || isLocalMode) return;
+    if (!selectedTripId || isLocalMode) return false;
     if (!isAdmin) {
       setError('Only owner/admin can create invites.');
-      return;
+      return false;
     }
 
     setError('');
@@ -1627,15 +1663,17 @@ export default function App() {
 
     if (inviteError) {
       setError(getFriendlyErrorMessage(inviteError));
-      return;
+      return false;
     }
 
+    await loadTripData(selectedTripId);
+
+    // Set after the reload: loadTripData clears the banners when it starts.
     if (newInvite?.token) {
       const inviteUrl = `${window.location.origin}${window.location.pathname}?invite=${newInvite.token}`;
       setInfo(`Invite link created: ${inviteUrl}`);
     }
-
-    await loadTripData(selectedTripId);
+    return true;
   }
 
   /**

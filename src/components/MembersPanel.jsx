@@ -18,17 +18,19 @@ import { useState } from 'react';
  *
  * @param {Object} props
  * @param {Array<{id: string, name: string}>} props.members
- * @param {(name: string) => Promise<void>} props.onAddMember - Called with the trimmed name on submit.
+ * @param {(name: string) => Promise<boolean>} props.onAddMember - Called with the trimmed name on submit. Resolves `false` on failure, which keeps the typed name.
  * @param {boolean} props.canManageMembers - Gates both the form inputs and shows an explanatory message when `false` (true for admin/owner in Supabase mode; always true in local mode, which has no roles).
  */
 export default function MembersPanel({ members, onAddMember, canManageMembers }) {
   const [name, setName] = useState('');
 
-  /** Submit handler: ignores an empty (whitespace-only) name; otherwise passes the trimmed name to `onAddMember` and clears the input once that resolves, whether or not the add succeeded - `App.jsx` reports failures such as a duplicate name in a banner. */
+  /** Submit handler: ignores an empty (whitespace-only) name; otherwise passes the trimmed name to `onAddMember` and clears the input unless that resolves to `false`. When the add fails (for example a duplicate name) `App.jsx` shows the error and the typed name is kept. */
   async function handleSubmit(e) {
     e.preventDefault();
     if (!name.trim()) return;
-    await onAddMember(name.trim());
+    const added = await onAddMember(name.trim());
+    // Keep the typed name if the add failed (App.jsx shows the error).
+    if (added === false) return;
     setName('');
   }
 

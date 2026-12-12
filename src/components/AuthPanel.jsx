@@ -20,7 +20,7 @@ import { useEffect, useState } from 'react';
  * @param {Object} props
  * @param {Object|null} props.session - Supabase auth session; falsy means signed out (renders the email form instead of the account view).
  * @param {{display_name?: string}|null} [props.profile] - The caller's `user_profiles` row. `display_name` seeds the editable name field and is re-synced into it via `useEffect` whenever a fresh `profile` arrives (e.g. after `onUpdateDisplayName` resolves and `App.jsx` reloads it) - a local edit the user hasn't saved yet would be overwritten by this, same as any controlled-from-above field.
- * @param {(email: string) => Promise<void>} props.onSendOtp - Sends the magic link; subject to Supabase's email rate limit (very low on the free tier with the built-in sender - see the README's Supabase setup section).
+ * @param {(email: string) => Promise<boolean>} props.onSendOtp - Sends the magic link; subject to Supabase's email rate limit (very low on the free tier with the built-in sender - see the README's Supabase setup section).
  * @param {() => void} props.onLogout
  * @param {(displayName: string) => Promise<void>} props.onUpdateDisplayName - Saves the trimmed name via the `update_my_display_name` RPC. Does not, by itself, rename the caller's `members` row in any currently-open trip - `App.jsx` does that separately via `ensure_trip_member_record` / a direct `members` update where applicable.
  * @param {boolean} [props.compact=false] - `true` renders the condensed account summary used in the page header (`App.jsx` only passes it when signed in); `false` renders the full-size card - the sign-in form when signed out. The signed-in, non-compact variant exists but `App.jsx` does not currently use it.
@@ -35,15 +35,16 @@ export default function AuthPanel({ session, profile, onSendOtp, onLogout, onUpd
     setDisplayName(profile?.display_name || '');
   }, [profile?.display_name]);
 
-  /** Sign-in submit: ignores an empty email; otherwise shows the busy state while `onSendOtp` runs and then clears the email field, whether or not the email was actually sent - `App.jsx` reports failures such as the rate limit in a banner. */
+  /** Sign-in submit: ignores an empty email; otherwise shows the busy state while `onSendOtp` runs and then clears the email field unless that resolves to `false`. When sending fails (for example the rate limit) `App.jsx` shows the error and the typed address is kept for a retry. */
   async function handleSubmit(e) {
     e.preventDefault();
     if (!email.trim()) return;
 
     setBusy(true);
     try {
-      await onSendOtp(email.trim());
-      setEmail('');
+      const sent = await onSendOtp(email.trim());
+      // Keep the typed address if sending failed (App.jsx shows the error) so it can be retried.
+      if (sent !== false) setEmail('');
     } finally {
       setBusy(false);
     }

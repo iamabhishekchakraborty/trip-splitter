@@ -18,7 +18,7 @@ import { useMemo, useState } from 'react';
 /**
  * @param {Object} props
  * @param {Array<Object>} props.trips - Trip summaries; each may have `accessRole` (`'owner'`/`'admin'`/`'member'`, or falsy for an unclaimed legacy trip) and `archived_at`.
- * @param {(name: string) => Promise<void>} props.onAddTrip
+ * @param {(name: string) => Promise<boolean>} props.onAddTrip - Resolves `false` when creation failed, so the typed name is kept.
  * @param {(tripId: string) => void} props.onOpenTrip
  * @param {(tripId: string) => void} props.onClaimTrip - Shown only on trips with no `accessRole`.
  * @param {((tripId: string) => void)|null} [props.onRestoreTrip] - `null` in local mode (no archiving there); shown per-trip only when truthy **and** the trip is archived **and** the caller's `accessRole` is `'owner'`/`'admin'`.
@@ -31,15 +31,17 @@ export default function HomeView({ trips, onAddTrip, onOpenTrip, onClaimTrip, on
   const activeTrips = useMemo(() => trips.filter((trip) => !trip.archived_at), [trips]);
   const archivedTrips = useMemo(() => trips.filter((trip) => trip.archived_at), [trips]);
 
-  /** Create-group submit: ignores an empty (whitespace-only) name; otherwise passes the trimmed name to `onAddTrip` and clears the input once that resolves, whether or not the group was created - `App.jsx` reports failures such as a duplicate trip name in a banner, so the typed name is lost in that case. */
+  /** Create-group submit: ignores an empty (whitespace-only) name; otherwise passes the trimmed name to `onAddTrip` and clears the input unless that resolves to `false`. When creation fails (for example a duplicate trip name) `App.jsx` shows the error and the typed name is kept so it can be corrected. */
   async function handleSubmit(e) {
     e.preventDefault();
     if (!name.trim()) return;
-    await onAddTrip(name.trim());
+    const created = await onAddTrip(name.trim());
+    // Keep the typed name if creation failed (App.jsx shows the error).
+    if (created === false) return;
     setName('');
   }
 
-    /** Renders one trip tile. `{ archived }` only controls the visual dimming and whether a Restore button can appear - it does not re-derive "is this trip archived" from `trip.archived_at` itself, so it must be passed consistently by the caller (it is: `true` only from the archived-trips map below). */
+  /** Renders one trip tile. `{ archived }` only controls the visual dimming and whether a Restore button can appear - it does not re-derive "is this trip archived" from `trip.archived_at` itself, so it must be passed consistently by the caller (it is: `true` only from the archived-trips map below). */
   function renderTripTile(trip, { archived } = {}) {
     const canManage = trip.accessRole === 'owner' || trip.accessRole === 'admin';
     return (
