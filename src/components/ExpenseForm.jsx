@@ -42,7 +42,7 @@ function getTodayInputValue() {
  * @param {(payload: {description: string, amount: number, expense_date: string, paid_by: string, split_type: string, splits: Array<{member_id: string, share_amount: number}>}) => Promise<boolean>} props.onAddExpense - Called on submit with amounts already coerced to `Number`. If it resolves to `false` (a failed save) the form keeps what was typed; otherwise the fields reset (except `paidBy`). It is not wrapped in try/catch here, so a rejection would propagate; `App.jsx`'s `handleAddExpense` never rejects - it reports errors itself via `setError` and returns `false`.
  * @param {boolean} props.canAddExpenses - Disables every field and the submit button, and shows an explanatory message, when `false`.
  */
-export default function ExpenseForm({ members, onAddExpense, canAddExpenses }) {
+export default function ExpenseForm({ members, onAddExpense, canAddExpenses, saving }) {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [expenseDate, setExpenseDate] = useState(getTodayInputValue);
@@ -237,7 +237,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses }) {
           </div>
         )}
         {formError ? <p className="form-error">{formError}</p> : null}
-        <button type="submit" disabled={!canAddExpenses || !members.length}>Save expense</button>
+        <button type="submit" disabled={saving || !canAddExpenses || !members.length}>Save expense</button>
         {!canAddExpenses ? <p className="muted">Only active group users can add expenses.</p> : null}
       </form>
     </section>

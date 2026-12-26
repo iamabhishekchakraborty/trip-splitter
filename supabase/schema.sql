@@ -82,6 +82,9 @@ create table if not exists trip_invitations (
 -- ============================================================
 
 alter table trips add column if not exists created_by uuid;
+alter table trips add column if not exists ledger_version bigint not null default 0;
+alter table expenses add column if not exists request_id uuid;
+create unique index if not exists idx_expense_request on expenses(trip_id, created_by, request_id) where request_id is not null;
 alter table trips add column if not exists archived_at timestamptz;
 alter table members add column if not exists user_id uuid;
 alter table expenses add column if not exists trip_id uuid references trips(id) on delete cascade;
@@ -448,7 +451,8 @@ begin
     raise exception 'Authentication required';
   end if;
 
-  if not exists (select 1 from trips where id = p_trip_id) then
+  perform 1 from trips where id = p_trip_id for update;
+  if not found then
     raise exception 'Trip not found';
   end if;
 
@@ -643,6 +647,7 @@ begin
     raise exception 'Authentication required';
   end if;
 
+  perform 1 from trips where id = p_trip_id for update;
   if not is_trip_admin(p_trip_id) then
     raise exception 'Only owner/admin can remove users';
   end if;
@@ -692,6 +697,7 @@ begin
     raise exception 'Authentication required';
   end if;
 
+  perform 1 from trips where id = p_trip_id for update;
   if not is_trip_owner(p_trip_id) then
     raise exception 'Only owner can change roles';
   end if;
@@ -730,6 +736,8 @@ $$;
 -- parameter creates an overload (not a replacement), drop the old signature first.
 drop function if exists public.save_expense_with_splits(uuid, text, numeric, uuid, text, date, jsonb, uuid);
 
+drop function if exists public.save_expense_with_splits(uuid, text, numeric, uuid, text, date, jsonb, uuid, boolean);
+
 create or replace function save_expense_with_splits(
   p_trip_id uuid,
   p_description text,
@@ -739,7 +747,9 @@ create or replace function save_expense_with_splits(
   p_expense_date date,
   p_splits jsonb,
   p_expense_id uuid default null,
-  p_is_settlement boolean default false
+  p_is_settlement boolean default false,
+  p_request_id uuid default null,
+  p_expected_version bigint default null
 )
 returns uuid
 language plpgsql
@@ -750,6 +760,7 @@ declare
   current_user_id uuid;
   v_expense_id uuid;
   existing_creator uuid;
+  current_version bigint;
   split_sum numeric(12,2);
   split_row jsonb;
   split_member_id uuid;
@@ -761,15 +772,26 @@ begin
     raise exception 'Authentication required';
   end if;
 
+  select ledger_version into current_version from trips where id = p_trip_id for update;
   if not is_trip_member(p_trip_id) then
     raise exception 'You are not part of this trip';
+  end if;
+
+  if p_expense_id is null and p_request_id is not null then
+    select id into v_expense_id from expenses
+    where trip_id = p_trip_id and created_by = current_user_id and request_id = p_request_id;
+    if found then return v_expense_id; end if;
+  end if;
+
+  if p_expense_id is null and p_is_settlement and current_version is distinct from p_expected_version then
+    raise exception 'Balances changed. Reopen the group before recording a settlement.';
   end if;
 
   if coalesce(trim(p_description), '') = '' then
     raise exception 'Description is required';
   end if;
 
-  if p_amount is null or p_amount <= 0 then
+  if p_amount is null or p_amount <= 0 or p_amount <> round(p_amount, 2) or p_amount::text = 'NaN' then
     raise exception 'Amount must be positive';
   end if;
 
@@ -791,7 +813,10 @@ begin
   split_sum := 0;
   for split_row in select value from jsonb_array_elements(p_splits) loop
     split_member_id := (split_row->>'member_id')::uuid;
-    split_share := round(coalesce((split_row->>'share_amount')::numeric, 0), 2);
+    if (split_row->>'share_amount') is null or (split_row->>'share_amount')::numeric <> round((split_row->>'share_amount')::numeric, 2) then
+      raise exception 'Each share must be an amount in whole paise';
+    end if;
+    split_share := (split_row->>'share_amount')::numeric;
 
     if split_share < 0 then
       raise exception 'Split amount cannot be negative';
@@ -807,19 +832,39 @@ begin
     split_sum := split_sum + split_share;
   end loop;
 
-  if abs(split_sum - round(p_amount, 2)) > 0.01 then
+  if split_sum <> p_amount then
     raise exception 'Split total must match expense amount';
+  end if;
+
+  if p_is_settlement then
+    if p_split_type <> 'manual' or jsonb_array_length(p_splits) <> 1 or split_member_id = p_paid_by then
+      raise exception 'A settlement requires one distinct recipient';
+    end if;
+    if p_expense_id is null and exists (
+      select 1 from (values (p_paid_by), (split_member_id)) as parties(member_id)
+      cross join lateral (
+        select coalesce((select sum(e.amount) from expenses e
+                         where e.trip_id = p_trip_id and e.paid_by = parties.member_id), 0)
+             - coalesce((select sum(s.share_amount) from expense_splits s
+                         join expenses e on e.id = s.expense_id
+                         where e.trip_id = p_trip_id and s.member_id = parties.member_id), 0) as net
+      ) balance
+      where (parties.member_id = p_paid_by and balance.net > -p_amount)
+         or (parties.member_id = split_member_id and balance.net < p_amount)
+    ) then
+      raise exception 'Payment exceeds the current outstanding balance';
+    end if;
   end if;
 
   if p_expense_id is null then
     insert into expenses (
       trip_id, description, amount, paid_by, split_type,
-      expense_date, is_settlement, created_by, updated_by, updated_at
+      expense_date, is_settlement, created_by, updated_by, updated_at, request_id
     )
     values (
       p_trip_id, trim(p_description), round(p_amount, 2),
       p_paid_by, p_split_type, p_expense_date,
-      coalesce(p_is_settlement, false), current_user_id, current_user_id, now()
+      coalesce(p_is_settlement, false), current_user_id, current_user_id, now(), p_request_id
     )
     returning id into v_expense_id;
   else
@@ -827,11 +872,11 @@ begin
     from expenses
     where id = p_expense_id and trip_id = p_trip_id;
 
-    if existing_creator is null then
+    if not found then
       raise exception 'Expense not found';
     end if;
 
-    if existing_creator <> current_user_id and not is_trip_admin(p_trip_id) then
+    if existing_creator is distinct from current_user_id and not is_trip_admin(p_trip_id) then
       raise exception 'Only creator or admin can edit this expense';
     end if;
 
@@ -859,6 +904,7 @@ begin
     round(coalesce((value->>'share_amount')::numeric, 0), 2)
   from jsonb_array_elements(p_splits);
 
+  update trips set ledger_version = ledger_version + 1 where id = p_trip_id;
   return v_expense_id;
 end;
 $func$;
@@ -889,11 +935,17 @@ begin
     raise exception 'Expense not found';
   end if;
 
-  if expense_creator <> current_user_id and not is_trip_admin(expense_trip_id) then
+  perform 1 from trips where id = expense_trip_id for update;
+  if not is_trip_member(expense_trip_id) then
+    raise exception 'You are not part of this trip';
+  end if;
+
+  if expense_creator is distinct from current_user_id and not is_trip_admin(expense_trip_id) then
     raise exception 'Only creator or admin can delete this expense';
   end if;
 
   delete from expenses where id = p_expense_id;
+  update trips set ledger_version = ledger_version + 1 where id = expense_trip_id;
 end;
 $$;
 
@@ -960,7 +1012,7 @@ create policy "trip members can read members" on members
 
 create policy "trip members can add members" on members
   for insert to authenticated
-  with check (is_trip_member(trip_id));
+  with check (is_trip_admin(trip_id) and user_id is null);
 
 create policy "trip admin can delete members" on members
   for delete to authenticated
@@ -968,26 +1020,13 @@ create policy "trip admin can delete members" on members
 
 create policy "members can update own name" on members
   for update to authenticated
-  using (user_id = auth.uid())
-  with check (user_id = auth.uid());
+  using (user_id = auth.uid() and is_trip_member(trip_id))
+  with check (user_id = auth.uid() and is_trip_member(trip_id));
 
 -- expenses
 create policy "trip members can read expenses" on expenses
   for select to authenticated
   using (is_trip_member(trip_id) or is_trip_unowned(trip_id));
-
-create policy "trip members can add expenses" on expenses
-  for insert to authenticated
-  with check (is_trip_member(trip_id));
-
-create policy "creator or admin can edit expenses" on expenses
-  for update to authenticated
-  using (created_by = auth.uid() or is_trip_admin(trip_id))
-  with check (is_trip_member(trip_id));
-
-create policy "creator or admin can delete expenses" on expenses
-  for delete to authenticated
-  using (created_by = auth.uid() or is_trip_admin(trip_id));
 
 -- expense_splits
 create policy "trip members can read splits" on expense_splits
@@ -1000,75 +1039,16 @@ create policy "trip members can read splits" on expense_splits
     )
   );
 
-create policy "trip members can add splits" on expense_splits
-  for insert to authenticated
-  with check (
-    exists (
-      select 1 from expenses e
-      where e.id = expense_splits.expense_id
-        and is_trip_member(e.trip_id)
-    )
-  );
-
-create policy "creator or admin can edit splits" on expense_splits
-  for update to authenticated
-  using (
-    exists (
-      select 1 from expenses e
-      where e.id = expense_splits.expense_id
-        and (e.created_by = auth.uid() or is_trip_admin(e.trip_id))
-    )
-  )
-  with check (
-    exists (
-      select 1 from expenses e
-      where e.id = expense_splits.expense_id
-        and is_trip_member(e.trip_id)
-    )
-  );
-
-create policy "creator or admin can delete splits" on expense_splits
-  for delete to authenticated
-  using (
-    exists (
-      select 1 from expenses e
-      where e.id = expense_splits.expense_id
-        and (e.created_by = auth.uid() or is_trip_admin(e.trip_id))
-    )
-  );
-
 -- trip_memberships
 create policy "trip members can read memberships" on trip_memberships
   for select to authenticated
   using (is_trip_member(trip_id));
-
-create policy "trip admin can insert memberships" on trip_memberships
-  for insert to authenticated
-  with check (is_trip_admin(trip_id));
-
-create policy "trip owner can update memberships" on trip_memberships
-  for update to authenticated
-  using (is_trip_owner(trip_id))
-  with check (is_trip_owner(trip_id));
-
-create policy "trip admin can delete memberships" on trip_memberships
-  for delete to authenticated
-  using (is_trip_admin(trip_id));
 
 -- trip_invitations
 -- An invitation token grants access to the group, so only owners/admins may read them.
 create policy "trip admin can read invitations" on trip_invitations
   for select to authenticated
   using (is_trip_admin(trip_id));
-
-create policy "trip admin can create invitations" on trip_invitations
-  for insert to authenticated
-  with check (is_trip_admin(trip_id));
-
-create policy "trip admin can update invitations" on trip_invitations
-  for update to authenticated
-  using (is_trip_admin(trip_id))
-  with check (is_trip_admin(trip_id));
 
 -- user_profiles
 create policy "users can read own and group profiles" on user_profiles
@@ -1083,3 +1063,53 @@ create policy "users can update own profile" on user_profiles
   for update to authenticated
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
+create or replace function trip_home_summaries() returns jsonb
+language sql stable security invoker set search_path = public as $$
+  select coalesce(jsonb_agg(to_jsonb(summary) order by created_at, id), '[]')
+  from (
+    select t.*, tm.role as "accessRole",
+      (select count(*) from members m where m.trip_id = t.id) as "memberCount",
+      totals.n as "expenseCount", totals.amount as "totalSpent"
+    from trips t left join trip_memberships tm on tm.trip_id = t.id and tm.user_id = auth.uid()
+    cross join lateral (select count(*) as n, coalesce(sum(e.amount), 0) as amount
+      from expenses e where e.trip_id = t.id and not e.is_settlement) totals
+  ) summary;
+$$;
+
+-- One MVCC snapshot for amounts, shares, members and the settlement version.
+create or replace function trip_ledger(p_trip_id uuid) returns jsonb
+language sql stable security invoker set search_path = public as $$
+  select jsonb_build_object('trip', to_jsonb(t),
+    'members', (select coalesce(jsonb_agg(m order by m.created_at, m.id), '[]') from members m where m.trip_id = t.id),
+    'memberships', (select coalesce(jsonb_agg(to_jsonb(tm) || jsonb_build_object('email', p.email, 'display_name', p.display_name) order by tm.created_at, tm.id), '[]')
+      from trip_memberships tm left join user_profiles p on p.user_id = tm.user_id where tm.trip_id = t.id),
+    'expenses', (select coalesce(jsonb_agg((to_jsonb(e) - 'request_id') || jsonb_build_object('splits',
+      (select coalesce(jsonb_agg(jsonb_build_object('member_id', s.member_id, 'share_amount', s.share_amount) order by s.created_at, s.id), '[]')
+       from expense_splits s where s.expense_id = e.id)) order by e.expense_date desc, e.created_at desc, e.id), '[]')
+      from expenses e where e.trip_id = t.id)) from trips t where t.id = p_trip_id;
+$$;
+
+-- Explicit API grants work on projects with either legacy or restricted default privileges.
+revoke all on trips, members, expenses, expense_splits, trip_memberships, trip_invitations, user_profiles from public, anon, authenticated;
+grant select on trips, members, expenses, expense_splits, trip_memberships, trip_invitations, user_profiles to authenticated;
+grant insert (trip_id, name), update (name) on members to authenticated;
+
+do $$
+declare
+  app_function regprocedure;
+begin
+  for app_function in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = any(array[
+      'sync_user_profile', 'preferred_display_name', 'trip_home_summaries', 'trip_ledger', 'is_trip_member',
+      'is_trip_admin', 'is_trip_owner', 'is_trip_unowned', 'can_view_user_profile', 'ensure_trip_member_record',
+      'update_my_display_name', 'create_trip_with_owner', 'claim_unowned_trip', 'set_trip_archived',
+      'create_trip_invitation', 'accept_trip_invitation', 'remove_trip_member', 'update_trip_member_role',
+      'save_expense_with_splits', 'delete_expense_with_permission'])
+  loop
+    execute format('revoke all on function %s from public, anon, authenticated', app_function);
+    if app_function::oid not in ('preferred_display_name(uuid)'::regprocedure, 'sync_user_profile()'::regprocedure) then
+      execute format('grant execute on function %s to authenticated', app_function);
+    end if;
+  end loop;
+end $$;
+notify pgrst, 'reload schema';

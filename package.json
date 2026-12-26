@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/ledger.test.js",
+    "test:db": "node tests/database.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },

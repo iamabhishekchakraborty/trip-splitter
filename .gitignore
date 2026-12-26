@@ -31,3 +31,6 @@ coverage/
 
 .venv/
 graphify-out/
+
+supabase/.temp/
+supabase/.branches/

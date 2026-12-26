@@ -36,7 +36,7 @@
  * checks). The role flags in this file only decide what the UI offers.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Header from './components/Header';
 import AuthPanel from './components/AuthPanel';
 import HomeView from './components/HomeView';
@@ -48,7 +48,7 @@ import BalancesPanel from './components/BalancesPanel';
 import ExpensesList from './components/ExpensesList';
 import GroupAccessPanel from './components/GroupAccessPanel';
 import { hasSupabaseConfig, supabase } from './lib/supabase';
-import { computeMemberSummary, simplifySettlements } from './lib/balances';
+import { computeMemberSummary, simplifySettlements, validateExpense } from './lib/balances';
 import { downloadExpensesCsv, downloadSummaryCsv, exportTripReportPdf } from './lib/exports';
 import {
   addLocalExpense,
@@ -59,17 +59,6 @@ import {
   loadLocalTripData,
   updateLocalExpense
 } from './lib/localStore';
-
-/**
- * Turns membership rows into a `{ [trip_id]: role }` lookup. Null-safe:
- * a missing or empty `rows` yields `{}`.
- *
- * @param {Array<{trip_id: string, role: string}>|null|undefined} rows
- * @returns {Object<string, string>}
- */
-function mapMembershipRoles(rows) {
-  return Object.fromEntries((rows || []).map((item) => [item.trip_id, item.role]));
-}
 
 /**
  * Last-resort display name: the part of `email` before the `@`, or
@@ -99,21 +88,6 @@ function fallbackDisplayName(email) {
 function isMissingDisplayNameColumnError(errorLike) {
   const message = typeof errorLike === 'string' ? errorLike : errorLike?.message || '';
   return message.includes('column user_profiles.display_name does not exist');
-}
-
-/**
- * Detects a PostgREST "schema cache" error that mentions a specific
- * function - i.e. the RPC is not deployed in this database, or the API
- * cache is stale. Used to fall back gracefully when
- * `ensure_trip_member_record` is unavailable.
- *
- * @param {string|{message?: string}|null|undefined} errorLike
- * @param {string} functionName - Matched as a plain substring of the message.
- * @returns {boolean}
- */
-function isSchemaCacheFunctionError(errorLike, functionName) {
-  const message = typeof errorLike === 'string' ? errorLike : errorLike?.message || '';
-  return message.includes('schema cache') && message.includes(functionName);
 }
 
 /**
@@ -263,6 +237,12 @@ export default function App() {
    * - membershipByTrip: { tripId: role } for the signed-in user across
    *   all their trips.
    */
+  const loadSequence = useRef(0);
+  const pendingCreate = useRef(null);
+  const pendingInvite = useRef(null);
+  const [inviteAwaitingEmail, setInviteAwaitingEmail] = useState('');
+  const writeInFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
   const [trips, setTrips] = useState([]);
   const [selectedTripId, setSelectedTripId] = useState('');
   const [selectedTrip, setSelectedTrip] = useState(null);
@@ -335,116 +315,30 @@ export default function App() {
     setGroupPastInvites([]);
   }
 
-  /**
-   * Builds the home-screen tile data: every trip plus the caller's role
-   * in it, how many members and expenses it has, and its total spent.
-   *
-   * Settlement rows are left out of `expenseCount` and `totalSpent` -
-   * they are transfers between members, not spending. `memberCount`
-   * counts `members` rows (the names used in splits, guests included),
-   * not signed-in users. `accessRole` is `null` when the caller has no
-   * membership row for the trip, which is how an unclaimed legacy trip
-   * is recognised.
-   *
-   * The counts are computed here from the full lists `loadHomeData`
-   * fetches (one `trip_id` per member row, one row per expense). That is
-   * fine at this app's scale, but it would not stay cheap with very
-   * large groups.
-   *
-   * @param {Array<Object>} tripsData - `trips` rows.
-   * @param {Array<{trip_id: string}>} membersData - `members` rows; only `trip_id` is read.
-   * @param {Array<{trip_id: string, amount: number, is_settlement?: boolean}>} expensesData
-   * @param {Array<{trip_id: string, role: string}>} myMembershipRows - The caller's own `trip_memberships` rows.
-   * @returns {Array<Object>} Each trip with `accessRole`, `memberCount`, `expenseCount` and `totalSpent` added.
-   */
-  function buildTripSummaries(tripsData, membersData, expensesData, myMembershipRows) {
-    const roleMap = mapMembershipRoles(myMembershipRows);
-    return (tripsData || []).map((trip) => {
-      const tripMembers = (membersData || []).filter((member) => member.trip_id === trip.id);
-      // Settlement rows are transfers between members, not spending - keep them out of totals/counts.
-      const tripExpenses = (expensesData || []).filter((expense) => expense.trip_id === trip.id && !expense.is_settlement);
-      const accessRole = roleMap[trip.id] || null;
-
-      return {
-        ...trip,
-        accessRole,
-        memberCount: tripMembers.length,
-        expenseCount: tripExpenses.length,
-        totalSpent: tripExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
-      };
-    });
-  }
-
-  /**
-   * Loads the home screen: the trip list with summaries, and the
-   * caller's role in each trip. This is also what "All groups" and every
-   * post-change refresh call, so it always closes any open trip first
-   * (`clearTripState`) and clears `error` (but not `info`). It always
-   * ends with `loading` false.
-   *
-   * - Local mode: reads `lib/localStore.js`; every trip gets the role
-   *   `'owner'`.
-   * - Supabase mode, signed out: an empty list.
-   * - Supabase mode, signed in: four queries run in parallel - trips,
-   *   members, expenses and the caller's own memberships. If one of the
-   *   first three fails, the error is shown and the existing list is
-   *   left as it was. A schema-cache failure of the memberships query is
-   *   tolerated: the list still loads, but with no roles every trip
-   *   looks unclaimed, and an info message explains why. Any other
-   *   memberships error is fatal.
-   *
-   * @returns {Promise<void>}
-   */
   async function loadHomeData() {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
     clearTripState();
-
-    if (isLocalMode) {
-      const localData = loadLocalHomeData();
-      setTrips(localData.trips.map((trip) => ({ ...trip, accessRole: 'owner' })));
-      setMembershipByTrip(Object.fromEntries(localData.trips.map((trip) => [trip.id, 'owner'])));
-      setLoading(false);
-      return;
+    try {
+      let rows = [];
+      if (isLocalMode) {
+        rows = loadLocalHomeData().trips.map(trip => ({ ...trip, accessRole: 'owner' }));
+      } else if (session?.user) {
+        const result = await supabase.rpc('trip_home_summaries').throwOnError();
+        rows = result.data;
+      }
+      if (sequence !== loadSequence.current) return;
+      setTrips(rows);
+      setMembershipByTrip(Object.fromEntries(rows.map(trip => [trip.id, trip.accessRole])));
+    } catch (err) {
+      if (sequence === loadSequence.current) {
+        setTrips([]);
+        setError(getFriendlyErrorMessage(err));
+      }
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
     }
-
-    if (!session?.user) {
-      setTrips([]);
-      setMembershipByTrip({});
-      setLoading(false);
-      return;
-    }
-
-    const [tripsRes, membersRes, expensesRes, membershipsRes] = await Promise.all([
-      supabase.from('trips').select('*').order('created_at', { ascending: true }),
-      supabase.from('members').select('trip_id'),
-      supabase.from('expenses').select('trip_id, amount, is_settlement'),
-      supabase.from('trip_memberships').select('trip_id, role').eq('user_id', session.user.id)
-    ]);
-
-    const firstError = tripsRes.error || membersRes.error || expensesRes.error;
-    if (firstError) {
-      setError(getFriendlyErrorMessage(firstError));
-      setLoading(false);
-      return;
-    }
-
-    if (membershipsRes.error && !isSchemaCacheError(membershipsRes.error)) {
-      setError(getFriendlyErrorMessage(membershipsRes.error));
-      setLoading(false);
-      return;
-    }
-
-    const membershipMap = mapMembershipRoles(membershipsRes.data || []);
-    setMembershipByTrip(membershipMap);
-    setTrips(buildTripSummaries(tripsRes.data, membersRes.data, expensesRes.data, membershipsRes.data));
-
-    if (membershipsRes.error && isSchemaCacheError(membershipsRes.error)) {
-      setInfo(
-        "Group roles are temporarily unavailable due to schema cache lag. Run `NOTIFY pgrst, 'reload schema';` in SQL Editor and refresh."
-      );
-    }
-    setLoading(false);
   }
 
   /**
@@ -523,282 +417,58 @@ export default function App() {
     });
   }
 
-  /**
-   * Opens a trip: loads everything the group view needs, and only then
-   * switches to it. `selectedTripId` is set at the very end, so if
-   * anything fails on the way the user stays where they were, with an
-   * error banner. Clears `error` and `info` first and always ends with
-   * `loading` false.
-   *
-   * - Local mode: reads the trip, members and expenses from
-   *   `lib/localStore.js`.
-   * - Supabase mode needs a signed-in user. The trip row comes from
-   *   `knownTrip`, else the already-loaded `trips` list, else a fetch.
-   * - Five queries run in parallel: members, expenses, memberships,
-   *   active invitations, and past invitations (used or expired, capped
-   *   at 5). Failure of members or expenses is fatal. For memberships and
-   *   both invitation queries a schema-cache error is tolerated (treated
-   *   as empty) and any other error is fatal.
-   * - Invitations are requested for every member, not just admins; which
-   *   rows come back is up to the database's access rules.
-   * - If the caller is a member (or membership could not be read),
-   *   `ensureCurrentUserMember` makes sure they have a `members` row and
-   *   the members are read again; if that fails the trip does not open.
-   *   It is not attempted for non-members, such as someone looking at an
-   *   unclaimed trip.
-   * - Profiles for the group's users are fetched to give each membership
-   *   a display name and email. If that hits a schema-cache error, names
-   *   and emails are left blank.
-   * - Splits for all of the trip's expenses are fetched in one query and
-   *   attached to each expense as `splits`. A schema-cache error here is
-   *   tolerated: the expenses show without split details.
-   * - The caller's role is recorded in `membershipByTrip`. If
-   *   memberships could not be read it defaults to `'member'`, for
-   *   display only.
-   *
-   * @param {string} tripId
-   * @param {Object} [knownTrip] - A trip object already in hand (for example one just created), so no lookup is needed.
-   * @returns {Promise<void>}
-   */
-  async function loadTripData(tripId, knownTrip) {
+  async function loadTripData(tripId) {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
     setInfo('');
-
-    if (isLocalMode) {
-      const localData = loadLocalTripData(tripId);
-      if (!localData.trip) {
-        setError('Trip not found.');
-        setLoading(false);
-        return;
+    try {
+      let ledger;
+      let activeInvites = [];
+      let pastInvites = [];
+      if (isLocalMode) {
+        ledger = loadLocalTripData(tripId);
+      } else {
+        const fetchLedger = async () => (await supabase.rpc('trip_ledger', { p_trip_id: tripId }).throwOnError()).data;
+        ledger = await fetchLedger();
+        const role = ledger?.memberships.find(m => m.user_id === session?.user?.id)?.role;
+        if (role && !ledger.members.some(m => m.user_id === session.user.id)) {
+          await supabase.rpc('ensure_trip_member_record', { p_trip_id: tripId }).throwOnError();
+          ledger = await fetchLedger();
+        }
+        if (role === 'owner' || role === 'admin') {
+          const invites = () => supabase.from('trip_invitations').select('*').eq('trip_id', tripId)
+            .is('revoked_at', null).order('created_at', { ascending: false });
+          const now = new Date().toISOString();
+          const [active, past] = await Promise.all([
+            invites().is('accepted_at', null).gt('expires_at', now).throwOnError(),
+            invites().or('accepted_at.not.is.null,expires_at.lte.' + now).limit(5).throwOnError()
+          ]);
+          activeInvites = active.data;
+          pastInvites = past.data;
+        }
       }
-
+      if (!ledger?.trip) throw new Error('Trip unavailable.');
+      for (const expense of ledger.expenses) validateExpense(expense, ledger.members);
+      if (sequence !== loadSequence.current) return;
+      const memberships = ledger.memberships || [];
+      const role = isLocalMode ? 'owner' : memberships.find(m => m.user_id === session?.user?.id)?.role;
+      setMembershipByTrip(current => ({ ...current, [tripId]: role }));
       setSelectedTripId(tripId);
-      setSelectedTrip(localData.trip);
-      setMembers(localData.members);
-      setExpenses(localData.expenses);
-      setGroupMemberships([]);
-      setGroupInvites([]);
-      setLoading(false);
-      return;
-    }
-
-    if (!session?.user) {
-      setError('Sign in to open group details.');
-      setLoading(false);
-      return;
-    }
-
-    let activeTrip = knownTrip || trips.find((trip) => trip.id === tripId);
-    if (!activeTrip) {
-      const { data: tripData, error: tripError } = await supabase
-        .from('trips')
-        .select('*')
-        .eq('id', tripId)
-        .single();
-
-      if (tripError) {
-        setError(getFriendlyErrorMessage(tripError));
-        setLoading(false);
-        return;
+      setSelectedTrip(ledger.trip);
+      setMembers(ledger.members);
+      setExpenses(ledger.expenses);
+      setGroupMemberships(memberships);
+      setGroupInvites(activeInvites);
+      setGroupPastInvites(pastInvites);
+    } catch (err) {
+      if (sequence === loadSequence.current) {
+        clearTripState();
+        setError('Group balances and exports unavailable. ' + getFriendlyErrorMessage(err));
       }
-      activeTrip = tripData;
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
     }
-
-    const [membersRes, expensesRes, membershipsRes, invitesRes, pastInvitesRes] = await Promise.all([
-      supabase.from('members').select('*').eq('trip_id', tripId).order('created_at', { ascending: true }),
-      supabase
-        .from('expenses')
-        .select('id, description, amount, paid_by, split_type, expense_date, is_settlement, created_at, updated_at')
-        .eq('trip_id', tripId)
-        .order('expense_date', { ascending: false })
-        .order('created_at', { ascending: false }),
-      supabase.from('trip_memberships').select('trip_id, user_id, role, created_at').eq('trip_id', tripId),
-      // Active invites: not used, not expired
-      supabase
-        .from('trip_invitations')
-        .select('id, token, invited_email, role, created_at, expires_at, accepted_at')
-        .eq('trip_id', tripId)
-        .is('revoked_at', null)
-        .is('accepted_at', null)
-        .gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false }),
-      // Past invites: used or expired, capped at 5
-      supabase
-        .from('trip_invitations')
-        .select('id, token, invited_email, role, created_at, expires_at, accepted_at')
-        .eq('trip_id', tripId)
-        .is('revoked_at', null)
-        .or(`accepted_at.not.is.null,expires_at.lte.${new Date().toISOString()}`)
-        .order('created_at', { ascending: false })
-        .limit(5)
-    ]);
-
-    const firstError = membersRes.error || expensesRes.error;
-    if (firstError) {
-      setError(getFriendlyErrorMessage(firstError));
-      setLoading(false);
-      return;
-    }
-
-    if (membershipsRes.error && !isSchemaCacheError(membershipsRes.error)) {
-      setError(getFriendlyErrorMessage(membershipsRes.error));
-      setLoading(false);
-      return;
-    }
-
-    if (invitesRes.error && !isSchemaCacheError(invitesRes.error)) {
-      setError(getFriendlyErrorMessage(invitesRes.error));
-      setLoading(false);
-      return;
-    }
-
-    if (pastInvitesRes.error && !isSchemaCacheError(pastInvitesRes.error)) {
-      setError(getFriendlyErrorMessage(pastInvitesRes.error));
-      setLoading(false);
-      return;
-    }
-
-    const membershipRows = membershipsRes.error ? [] : (membershipsRes.data || []);
-    const inviteRows = invitesRes.error ? [] : (invitesRes.data || []);
-    const pastInviteRows = pastInvitesRes.error ? [] : (pastInvitesRes.data || []);
-    const myMembership = membershipRows.find((item) => item.user_id === session.user.id);
-    let effectiveMembers = membersRes.data || [];
-
-    // Make sure an existing member has a `members` row (the names used in expense splits).
-    // This is a self-heal for members whose row is missing; it is deliberately NOT run for
-    // non-members (for example someone viewing an unclaimed legacy trip) - the server only
-    // allows it for the caller's own membership. If the memberships query itself failed we
-    // cannot tell either way, so we still attempt it.
-    if (myMembership || membershipsRes.error) {
-      const ensured = await ensureCurrentUserMember(tripId);
-      if (!ensured) {
-        setLoading(false);
-        return;
-      }
-
-      const { data: refreshedMembers, error: refreshedMembersError } = await supabase
-        .from('members')
-        .select('*')
-        .eq('trip_id', tripId)
-        .order('created_at', { ascending: true });
-
-      if (refreshedMembersError) {
-        setError(getFriendlyErrorMessage(refreshedMembersError));
-        setLoading(false);
-        return;
-      }
-
-      effectiveMembers = refreshedMembers || [];
-    }
-
-    const profileIds = [...new Set(membershipRows.map((item) => item.user_id))];
-    let profileMap = {};
-    if (profileIds.length) {
-      let profileRows = [];
-      let profileError = null;
-
-      const profileWithDisplayNameRes = await supabase
-        .from('user_profiles')
-        .select('user_id, email, display_name')
-        .in('user_id', profileIds);
-
-      profileRows = profileWithDisplayNameRes.data || [];
-      profileError = profileWithDisplayNameRes.error;
-
-      if (profileError && isMissingDisplayNameColumnError(profileError)) {
-        const fallbackRes = await supabase
-          .from('user_profiles')
-          .select('user_id, email')
-          .in('user_id', profileIds);
-
-        profileRows = (fallbackRes.data || []).map((item) => ({ ...item, display_name: null }));
-        profileError = fallbackRes.error;
-      }
-
-      if (profileError) {
-        if (isSchemaCacheError(profileError)) {
-          profileRows = [];
-          setInfo(
-            "Group user names are temporarily using fallback values because Supabase schema cache is still refreshing."
-          );
-        } else {
-          setError(getFriendlyErrorMessage(profileError));
-          setLoading(false);
-          return;
-        }
-      }
-
-      profileMap = Object.fromEntries((profileRows || []).map((profile) => [
-        profile.user_id,
-        {
-          email: profile.email || '',
-          display_name: profile.display_name || fallbackDisplayName(profile.email || '')
-        }
-      ]));
-    }
-
-    const expenseRows = expensesRes.data || [];
-    const expenseIds = expenseRows.map((expense) => expense.id);
-
-    let splitRows = [];
-    if (expenseIds.length) {
-      const { data: fetchedSplits, error: splitsError } = await supabase
-        .from('expense_splits')
-        .select('expense_id, member_id, share_amount')
-        .in('expense_id', expenseIds);
-
-      if (splitsError) {
-        if (isSchemaCacheError(splitsError)) {
-          setInfo(
-            "Expense split details are temporarily unavailable because Supabase schema cache is still refreshing."
-          );
-        } else {
-          setError(getFriendlyErrorMessage(splitsError));
-          setLoading(false);
-          return;
-        }
-      }
-
-      splitRows = splitsError ? [] : (fetchedSplits || []);
-    }
-
-    const splitMap = splitRows.reduce((acc, split) => {
-      if (!acc[split.expense_id]) acc[split.expense_id] = [];
-      acc[split.expense_id].push({
-        member_id: split.member_id,
-        share_amount: split.share_amount
-      });
-      return acc;
-    }, {});
-
-    const normalizedExpenses = expenseRows.map((expense) => ({
-      ...expense,
-      splits: splitMap[expense.id] || []
-    }));
-
-    const enrichedMemberships = membershipRows.map((membership) => ({
-      ...membership,
-      email: profileMap[membership.user_id]?.email || '',
-      display_name: profileMap[membership.user_id]?.display_name || ''
-    }));
-
-    setSelectedTripId(tripId);
-    setSelectedTrip(activeTrip);
-    setMembers(effectiveMembers);
-    setExpenses(normalizedExpenses);
-    setGroupMemberships(enrichedMemberships);
-    setGroupInvites(inviteRows);
-    setGroupPastInvites(pastInviteRows);
-    if (myMembership) {
-      setMembershipByTrip((current) => ({ ...current, [tripId]: myMembership.role }));
-    } else if (membershipsRes.error) {
-      setMembershipByTrip((current) => ({ ...current, [tripId]: current[tripId] || 'member' }));
-      setInfo(
-        "Group role details are temporarily unavailable due to schema cache lag. Run `NOTIFY pgrst, 'reload schema';` in SQL Editor and refresh."
-      );
-    }
-    setLoading(false);
   }
 
   /*
@@ -893,6 +563,8 @@ export default function App() {
     const redirectTo = new URL(window.location.origin);
     const inviteToken = new URLSearchParams(window.location.search).get('invite');
     if (inviteToken) redirectTo.searchParams.set('invite', inviteToken);
+    // Auth syncs across tabs. The tab opening the email link handles auto-join.
+    setInviteAwaitingEmail(inviteToken || '');
 
     const { error: otpError } = await supabase.auth.signInWithOtp({
       email,
@@ -900,6 +572,7 @@ export default function App() {
     });
 
     if (otpError) {
+      setInviteAwaitingEmail('');
       setError(getFriendlyErrorMessage(otpError));
       return false;
     }
@@ -929,70 +602,6 @@ export default function App() {
     setInfo('Signed out successfully.');
     clearTripState();
     setCurrentProfile(null);
-  }
-
-  /**
-   * Makes sure the signed-in user has a `members` row in the given trip
-   * (the name used in expense splits). Resolves `true` if they do - or if
-   * there is no session, so nothing to do - and `false` if it failed, in
-   * which case an error banner is already set and the caller should stop.
-   *
-   * Calls the `ensure_trip_member_record` RPC, which only allows the
-   * caller's own id for a trip they belong to. If that RPC is missing
-   * from the database's API cache (an older or not-yet-refreshed schema)
-   * it falls back to inserting the row directly, named from the profile's
-   * display name or the email; if the `members.user_id` column is also
-   * missing it inserts without it. A duplicate-row error (`23505`) counts
-   * as success.
-   *
-   * @param {string} tripId
-   * @returns {Promise<boolean>}
-   */
-  async function ensureCurrentUserMember(tripId) {
-    if (!session?.user?.id) return true;
-
-    const { error: ensureError } = await supabase.rpc('ensure_trip_member_record', {
-      p_trip_id: tripId,
-      p_user_id: session.user.id
-    });
-
-    if (!ensureError) return true;
-
-    if (!isSchemaCacheFunctionError(ensureError, 'ensure_trip_member_record')) {
-      setError(getFriendlyErrorMessage(ensureError));
-      return false;
-    }
-
-    const { error: fallbackInsertError } = await supabase
-      .from('members')
-      .insert({
-        trip_id: tripId,
-        user_id: session.user.id,
-        name: currentProfile?.display_name || fallbackDisplayName(session.user.email || '')
-      });
-
-    if (fallbackInsertError && isMissingColumnError(fallbackInsertError, 'members', 'user_id')) {
-      const { error: legacyInsertError } = await supabase
-        .from('members')
-        .insert({
-          trip_id: tripId,
-          name: currentProfile?.display_name || fallbackDisplayName(session.user.email || '')
-        });
-
-      if (legacyInsertError && legacyInsertError.code !== '23505') {
-        setError(getFriendlyErrorMessage(legacyInsertError));
-        return false;
-      }
-
-      return true;
-    }
-
-    if (fallbackInsertError && fallbackInsertError.code !== '23505') {
-      setError(getFriendlyErrorMessage(fallbackInsertError));
-      return false;
-    }
-
-    return true;
   }
 
   /**
@@ -1040,7 +649,7 @@ export default function App() {
       }
     }
 
-    await loadTripData(selectedTripId, selectedTrip);
+    await loadTripData(selectedTripId);
   }
 
   /**
@@ -1128,7 +737,7 @@ export default function App() {
     if (isLocalMode) {
       try {
         const trip = addLocalTrip(name);
-        await loadTripData(trip.id, trip);
+        await loadTripData(trip.id);
         return true;
       } catch (localError) {
         setError(localError.message);
@@ -1260,6 +869,19 @@ export default function App() {
    * @returns {Promise<boolean>}
    */
   async function handleAcceptInvite(token) {
+    const pending = pendingInvite.current;
+    const userId = session?.user?.id;
+    if (pending?.token === token && pending.userId === userId) return pending.result;
+    const request = { token, userId, result: acceptInvite(token) };
+    pendingInvite.current = request;
+    try {
+      return await request.result;
+    } finally {
+      if (pendingInvite.current === request) pendingInvite.current = null;
+    }
+  }
+
+  async function acceptInvite(token) {
     if (isLocalMode) return false;
     if (!session?.user) {
       setError('Sign in before accepting invites.');
@@ -1271,6 +893,15 @@ export default function App() {
     const { data: tripId, error: inviteError } = await supabase.rpc('accept_trip_invitation', {
       p_token: token
     });
+
+    // A home refresh remounts the invite form. Consume a finished URL before refreshing.
+    if (!inviteError || /already (a member|used|accepted)/.test(inviteError.message || '')) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('invite') === token) {
+        url.searchParams.delete('invite');
+        window.history.replaceState({}, '', url);
+      }
+    }
 
     if (inviteError) {
       const msg = inviteError.message || '';
@@ -1362,6 +993,10 @@ export default function App() {
    * @returns {Promise<boolean>}
    */
   async function saveExpenseWithRpc(payload, expenseId = null) {
+    const signature = JSON.stringify([selectedTripId, session.user.id, payload]);
+    if (!expenseId && pendingCreate.current?.signature !== signature) {
+      pendingCreate.current = { signature, id: crypto.randomUUID() };
+    }
     const { error: saveError } = await supabase.rpc('save_expense_with_splits', {
       p_trip_id: selectedTripId,
       p_description: payload.description,
@@ -1371,6 +1006,8 @@ export default function App() {
       p_expense_date: payload.expense_date,
       p_splits: payload.splits,
       p_expense_id: expenseId,
+      p_request_id: expenseId ? null : pendingCreate.current.id,
+      p_expected_version: payload.expected_version ?? null,
       p_is_settlement: payload.is_settlement || false
     });
 
@@ -1379,12 +1016,29 @@ export default function App() {
       return false;
     }
 
+    if (!expenseId) pendingCreate.current = null;
     return true;
+  }
+
+  async function runWrite(action) {
+    if (writeInFlight.current) return false;
+    writeInFlight.current = true;
+    setSaving(true);
+    try {
+      if (isLocalMode && navigator.locks) return await navigator.locks.request('trip-splitter:data', action);
+      return await action();
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+      return false;
+    } finally {
+      writeInFlight.current = false;
+      setSaving(false);
+    }
   }
 
   /**
    * Adds an expense to the open trip. It checks, in order, that a trip
-   * is open, that the splits add up to the amount (within 0.01), and
+   * is open, that the splits add up to the amount exactly, and
    * that the user may add expenses; the first failure shows an error
    * banner and stops. Otherwise it saves (to browser storage in local
    * mode, through `saveExpenseWithRpc` otherwise) and reloads the trip.
@@ -1403,9 +1057,10 @@ export default function App() {
       return false;
     }
 
-    const totalSplit = payload.splits.reduce((sum, item) => sum + Number(item.share_amount || 0), 0);
-    if (Math.abs(totalSplit - payload.amount) > 0.01) {
-      setError('Split total must match expense amount.');
+    try {
+      validateExpense(payload, members);
+    } catch (err) {
+      setError(err.message);
       return false;
     }
 
@@ -1470,6 +1125,7 @@ export default function App() {
       split_type: 'manual',
       expense_date: getLocalDateString(),
       is_settlement: true,
+      expected_version: selectedTrip.ledger_version || 0,
       splits: [{ member_id: settlement.toId, share_amount: settlement.amount }]
     };
 
@@ -1504,9 +1160,10 @@ export default function App() {
   async function handleEditExpense(expenseId, payload) {
     if (!selectedTripId) return false;
 
-    const totalSplit = payload.splits.reduce((sum, item) => sum + Number(item.share_amount || 0), 0);
-    if (Math.abs(totalSplit - payload.amount) > 0.01) {
-      setError('Split total must match expense amount.');
+    try {
+      validateExpense(payload, members);
+    } catch (err) {
+      setError(err.message);
       return false;
     }
 
@@ -1837,8 +1494,8 @@ export default function App() {
                 </div>
               ) : null}
               <section className="grid-panel main-grid">
-                <MembersPanel members={members} onAddMember={handleAddMember} canManageMembers={isAdmin} />
-                <ExpenseForm members={members} onAddExpense={handleAddExpense} canAddExpenses={canAddExpenses} />
+                <MembersPanel members={members} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin} />
+                <ExpenseForm members={members} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />
               </section>
               {!isLocalMode && currentRole ? (
                 <GroupAccessPanel
@@ -1857,26 +1514,27 @@ export default function App() {
               <BalancesPanel
                 memberSummary={memberSummary}
                 settlements={settlements}
-                onMarkSettled={handleMarkSettled}
-                canMarkSettled={canAddExpenses}
+                onMarkSettled={item => runWrite(() => handleMarkSettled(item))}
+                canMarkSettled={canAddExpenses && !saving}
               />
               <ExpensesList
                 expenses={expenses}
                 members={members}
                 memberMap={memberMap}
-                canManageExpenses={canAddExpenses}
-                onEditExpense={handleEditExpense}
-                onDeleteExpense={handleDeleteExpense}
+                canManageExpense={expense => isAdmin || (canAddExpenses && expense.created_by === session?.user?.id)}
+                saving={saving}
+                onEditExpense={(id, payload) => runWrite(() => handleEditExpense(id, payload))}
+                onDeleteExpense={id => runWrite(() => handleDeleteExpense(id))}
               />
             </>
           ) : (
             <>
               {!isLocalMode ? (
-                <InviteAcceptPanel disabled={!session?.user} onAcceptInvite={handleAcceptInvite} />
+                <InviteAcceptPanel disabled={!session?.user} inviteAwaitingEmail={inviteAwaitingEmail} onAcceptInvite={handleAcceptInvite} />
               ) : null}
               <HomeView
                 trips={trips}
-                onAddTrip={handleAddTrip}
+                onAddTrip={name => runWrite(() => handleAddTrip(name))}
                 onOpenTrip={loadTripData}
                 onClaimTrip={handleClaimTrip}
                 onRestoreTrip={isLocalMode ? null : (tripId) => handleSetTripArchived(tripId, false)}

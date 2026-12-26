@@ -24,9 +24,11 @@
  */
 
 /** Quotes a CSV field per RFC 4180 if it contains a comma, quote or newline; doubles any internal quotes. `null`/`undefined` become an empty string. */
-function escapeCsvValue(value) {
-  const normalized = value == null ? '' : String(value);
-  if (/[",\n]/.test(normalized)) {
+export function escapeCsvValue(value) {
+  const raw = value == null ? '' : String(value);
+  const formula = typeof value === 'string' && /^(?:\s*[=+@\-\uFF1D\uFF0B\uFF20\uFF0D]|[\t\r\n])/.test(raw);
+  const normalized = formula ? "'" + raw : raw;
+  if (/[",\r\n]/.test(normalized)) {
     return `"${normalized.replace(/"/g, '""')}"`;
   }
   return normalized;
@@ -173,7 +175,7 @@ export function downloadSummaryCsv({ tripName, totalSpent, memberSummary, settle
     m.name || 'Unknown',
     formatCurrency(m.paid),
     formatCurrency(m.share),
-    formatCurrency(m.balance),
+    Number(m.balance),
     formatNetStatus(m.balance)
   ]));
 

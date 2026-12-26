@@ -1,3 +1,5 @@
+import { computeMemberSummary, validateExpense } from './balances.js';
+
 /**
  * "Local demo mode" data layer: the same trips/members/expenses shape
  * Supabase mode uses, persisted to a single `localStorage` key instead
@@ -17,7 +19,7 @@
 /** localStorage key holding the entire local-mode dataset as a single JSON blob ({@link readData} / {@link writeData}). */
 const STORAGE_KEY = 'trip-splitter:data';
 
-/** Default dataset used the very first time the app runs in local mode (empty `localStorage`), and as the fallback if saved data is unreadable (see {@link readData}). Two sample trips with members already added so the app is not an empty screen on first run; no expenses, so balances start at zero. */
+/** Default dataset used the very first time the app runs in local mode (empty `localStorage`). Two sample trips with members already added so the app is not an empty screen on first run; no expenses, so balances start at zero. */
 const seedData = {
   trips: [
     { id: 'trip-goa-2026', name: 'Goa2026', created_at: '2026-05-08T08:40:00.000Z' },
@@ -39,37 +41,22 @@ function createId(prefix) {
   return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-/**
- * Reads the local-mode dataset from `localStorage`, normalizing it
- * through {@link normalizeData} and writing the normalized result
- * back. Called at the start of every exported function in this file,
- * so storage is effectively re-validated on every read rather than
- * once at startup.
- *
- * Falls back to {@link seedData} (and clears `localStorage`) if
- * nothing is saved yet, or if the saved value fails to parse -
- * this is deliberately permissive so a corrupted local-mode dataset
- * degrades to "fresh demo data" instead of a crash.
- *
- * @returns {{trips: Array, members: Array, expenses: Array}}
- */
+/** Normalize legacy records in memory. Only seed an absent key. */
 function readData() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      const parsed = normalizeData(JSON.parse(saved));
-      writeData(parsed);
-      return parsed;
-    }
-  } catch {
-    localStorage.removeItem(STORAGE_KEY);
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved === null) {
+    writeData(seedData);
+    return seedData;
   }
-
-  writeData(seedData);
-  return seedData;
+  try {
+    const data = JSON.parse(saved);
+    if (!Array.isArray(data.members) || !Array.isArray(data.expenses) || (data.trips !== undefined && !Array.isArray(data.trips))) throw new Error();
+    return normalizeData(data);
+  } catch {
+    throw new Error("Local trip data could not be read. Back up trip-splitter:data from browser storage before repairing it.");
+  }
 }
 
-/** Serializes `data` and saves it to {@link STORAGE_KEY}. No validation - callers are expected to pass data already shaped like {@link seedData}. */
 function writeData(data) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
 }
@@ -258,16 +245,24 @@ export function addLocalMember(tripId, name) {
  * mode, including the `is_settlement` flag used by
  * `handleMarkSettled` in `App.jsx`.
  *
- * Unlike the Supabase RPC, this performs no server-side validation
- * (split totals summing to the amount, payer/split members actually
- * belonging to the trip, etc.) - `App.jsx` and `ExpenseForm.jsx`
- * validate before calling this.
+ * Validate shares against the latest stored trip before writing.
  *
  * @param {string} tripId
  * @param {{description: string, amount: number|string, paid_by: string, split_type: string, expense_date: string, is_settlement?: boolean, splits: Array<{member_id: string, share_amount: number|string}>}} payload
  */
 export function addLocalExpense(tripId, payload) {
   const data = readData();
+  validateExpense(payload, data.members.filter(m => m.trip_id === tripId));
+  const trip = data.trips.find(t => t.id === tripId);
+  if (payload.is_settlement && payload.expected_version !== (trip.ledger_version || 0)) throw new Error("Balances changed. Reopen the group.");
+  if (payload.is_settlement) {
+    const balances = computeMemberSummary(data.members.filter(m => m.trip_id === tripId), data.expenses.filter(e => e.trip_id === tripId));
+    const payer = balances.find(m => m.id === payload.paid_by);
+    const recipient = balances.find(m => m.id === payload.splits[0].member_id);
+    if (payload.splits.length !== 1 || payer.balance > -payload.amount || recipient.balance < payload.amount) {
+      throw new Error('Payment exceeds the current outstanding balance.');
+    }
+  }
   const expense = {
     id: createId('expense'),
     trip_id: tripId,
@@ -286,8 +281,13 @@ export function addLocalExpense(tripId, payload) {
 
   writeData({
     ...data,
+    trips: advanceVersion(data, tripId),
     expenses: [expense, ...data.expenses]
   });
+}
+
+function advanceVersion(data, tripId) {
+  return data.trips.map(t => t.id === tripId ? { ...t, ledger_version: (t.ledger_version || 0) + 1 } : t);
 }
 
 /**
@@ -308,6 +308,7 @@ export function addLocalExpense(tripId, payload) {
  */
 export function updateLocalExpense(tripId, expenseId, payload) {
   const data = readData();
+  validateExpense(payload, data.members.filter(m => m.trip_id === tripId));
   const updatedExpenses = data.expenses.map((expense) => {
     if (expense.id !== expenseId || expense.trip_id !== tripId) return expense;
 
@@ -329,6 +330,7 @@ export function updateLocalExpense(tripId, expenseId, payload) {
 
   writeData({
     ...data,
+    trips: advanceVersion(data, tripId),
     expenses: updatedExpenses
   });
 }
@@ -341,6 +343,7 @@ export function deleteLocalExpense(tripId, expenseId) {
   const data = readData();
   writeData({
     ...data,
+    trips: advanceVersion(data, tripId),
     expenses: data.expenses.filter((expense) => !(expense.id === expenseId && expense.trip_id === tripId))
   });
 }

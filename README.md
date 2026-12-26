@@ -177,6 +177,9 @@ Notes:
 
 ### npm scripts
 
+Use `npm test` for standalone ledger tests and `npm run test:db` for the disposable local database checks.
+The database suite checks expense edits and deletions as owner, admin, creator, another member, and an outsider, including historical expenses without a recorded creator. It also checks that removing the creator from the group revokes their write access.
+
 | Script | Purpose |
 | --- | --- |
 | `npm run dev` | Vite dev server on port 5173. The service worker is **not** registered in dev. |
@@ -194,7 +197,7 @@ Notes:
 
 ### Applying schema updates
 
-`supabase/schema.sql` is written to be re-run safely: it uses `create ... if not exists`, `create or replace`, migration guards (`add column if not exists`) and drop-then-create for policies. **Pushing code does not change your database.** Whenever you pull changes that touch `supabase/schema.sql`, run the latest file in the SQL Editor of every Supabase project you use (test and production), then refresh the API schema cache if needed:
+`supabase/schema.sql` is written to be re-run safely: it uses `create ... if not exists`, `create or replace`, migration guards (`add column if not exists`) and drop-then-create for policies. **Pushing code does not change your database.** Whenever you pull changes that touch `supabase/schema.sql`, follow the local, staging and production sequence in [Release workflow](#release-workflow), then refresh the API schema cache if needed:
 
 ```sql
 NOTIFY pgrst, 'reload schema';
@@ -229,8 +232,8 @@ In the Supabase dashboard, go to Authentication:
 ### Expenses
 
 - Add an expense with a description, amount, date (backdating is allowed), who paid, and how it is split.
-  - **Equal split**: choose the participants; the amount is divided evenly and any rounding remainder goes to the last participant.
-  - **Manual split**: enter each participant's share; the shares must add up to the amount (within 0.01).
+  - **Equal split**: choose the participants; the amount is divided evenly and leftover paise are allocated one at a time to the first selected participants in list order.
+  - **Manual split**: enter each participant's share; the shares must add up to the amount exactly in whole paise.
 - Each expense records when it was logged and, if changed, when it was last updated.
 - Edit and delete are available in the expense history. Only the expense creator or a group admin/owner may edit or delete. Editing updates the amount, description, date, payer and splits in one database call, and the server re-validates the split total and group membership.
 
@@ -258,7 +261,7 @@ Use the buttons in the group header:
 2. **Share**: each active invite shows a link of the form `https://<your-app>/?invite=<token>` with two actions:
    - **Copy** copies the link.
    - **Share via WhatsApp** opens WhatsApp with a ready-to-send message via the public `wa.me` link scheme. No API key, backend call or third-party account is involved; the sender presses send in WhatsApp.
-3. **Join**: opening the link pre-fills the token. If the user is already signed in they join immediately. Otherwise they sign in with a magic link; the invite token is carried through the sign-in redirect and accepted automatically afterwards. You can also paste the invite link, or just its token, into Join group > Accept invitation.
+3. **Join**: opening the link pre-fills the token. If the user is already signed in they join immediately. Otherwise they sign in with a magic link; the invite token is carried through the sign-in redirect and accepted automatically afterwards. You can also paste the invite link, or just its token, into Join group > Accept invitation and press Join.
 
 Rules:
 
@@ -283,7 +286,7 @@ Rules:
 | Add expenses and mark transfers as settled | Yes | Yes | Yes |
 | Edit / delete **own** expenses | Yes | Yes | Yes |
 | Edit / delete **anyone's** expenses | No | Yes | Yes |
-| Add guest member names (UI-restricted to admin/owner) | No | Yes | Yes |
+| Add guest member names | No | Yes | Yes |
 | Create invitations | No | Yes | Yes |
 | See invitations and invite links | No | Yes | Yes |
 | Remove users from the group | No | Yes | Yes |
@@ -352,10 +355,12 @@ All objects live in the `public` schema and are created by `supabase/schema.sql`
 
 ### Functions
 
-Application RPCs (called by the frontend):
+Application RPCs and related helpers:
 
 | Function | What it does | Who can call it |
 | --- | --- | --- |
+| `trip_home_summaries()` | Returns visible trips, roles, counts and spending totals | Signed-in user |
+| `trip_ledger(p_trip_id)` | Returns the complete, versioned group snapshot | Trip member or signed-in viewer of an unowned trip |
 | `create_trip_with_owner(trip_name)` | Creates a trip, makes the caller `owner`, creates their member record | Signed-in user |
 | `claim_unowned_trip(p_trip_id)` | Claims a legacy trip that has no members yet | Signed-in user, once |
 | `set_trip_archived(p_trip_id, p_archived)` | Archives or restores a trip | Admin / owner |
@@ -363,7 +368,7 @@ Application RPCs (called by the frontend):
 | `accept_trip_invitation(p_token)` | Validates the token, adds the user to the trip and creates their member record. Refuses if the caller is already a member, leaving the invitation unused and their role unchanged | Signed-in user |
 | `remove_trip_member(p_trip_id, p_user_id)` | Removes a user's access; refuses to remove the last owner | Admin / owner |
 | `update_trip_member_role(p_trip_id, p_user_id, p_role)` | Changes a role; refuses to demote the last owner | Owner |
-| `save_expense_with_splits(...)` | Creates or edits an expense and its splits in one call; validates membership and that splits sum to the amount; accepts `p_is_settlement` | Group member (edit: creator or admin/owner) |
+| `save_expense_with_splits(...)` | Creates or edits an expense and its splits in one call; validates membership and that splits sum to the amount; accepts `p_is_settlement`, `p_request_id` and `p_expected_version` | Group member (edit: creator or admin/owner) |
 | `delete_expense_with_permission(p_expense_id)` | Deletes an expense | Creator or admin / owner |
 | `update_my_display_name(p_display_name)` | Updates the caller's profile name (validated, max 80 chars) | Signed-in user |
 | `ensure_trip_member_record(p_trip_id, p_user_id)` | Creates the caller's `members` row for a trip if missing. Refuses any user id other than the caller's, and any trip the caller is not already a member of | Signed-in trip member (for themselves only) |
@@ -383,12 +388,19 @@ RLS is enabled on every table; all policies apply to the `authenticated` role.
 | Table | Select | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
 | `trips` | Member, or trip is unowned | Blocked (use `create_trip_with_owner`) | None (use `set_trip_archived`) | None |
-| `members` | Member, or trip is unowned | Member | Own row only (`user_id = auth.uid()`) | Admin / owner |
-| `expenses` | Member, or trip is unowned | Member | Creator or admin / owner | Creator or admin / owner |
-| `expense_splits` | Via parent expense | Via parent expense (member) | Via parent expense (creator or admin / owner) | Via parent expense (creator or admin / owner) |
-| `trip_memberships` | Member | Admin / owner | Owner | Admin / owner |
-| `trip_invitations` | Admin / owner | Admin / owner | Admin / owner | None |
-| `user_profiles` | Self, or someone who shares a group with you | Own row | Own row | None |
+| `members` | Trip member or unowned trip | Owner/admin guest name and trip ID | Own name while a current member | None |
+| `expenses` and `expense_splits` | Trip member or unowned trip | RPC | RPC | RPC |
+| `trip_memberships` | Trip member | RPC | RPC | RPC |
+| `trip_invitations` | Owner/admin | RPC | RPC | None |
+| `user_profiles` | Self or shared group | Auth sync / profile RPC | Profile RPC | None |
+
+Home summaries and group ledgers are read through RLS-aware SQL functions. Each group ledger is a single JSON snapshot containing its version, members, memberships, expenses and shares. This avoids the API row ceiling on nested accounting data. A failed read or an invalid ledger closes the group and displays an error. The report still loads a whole trip into memory, so staging checks should include a representative large trip.
+
+Expense writes require current membership. Creators and admins/owners can manage expenses. Historical entries without a creator require an admin/owner. The database locks the trip during ledger writes and ownership changes. A create-request ID deduplicates retries of the same pending form submission. Recording a suggested settlement checks the ledger version, the outstanding debt and the recipient balance while the trip is locked. If the ledger changed, reopen the group and review the new suggestion.
+
+Local demo data is normalized in memory and migrated on the next successful mutation. If browser storage cannot be parsed, copy the original value of `trip-splitter:data` from browser DevTools > Application > Local Storage before attempting recovery. The app preserves the stored value. Shared hosted data and browser demo data are independent.
+
+CSV reports protect formula-leading text in user-supplied fields. Amounts and net balances remain numeric when opened in a spreadsheet.
 
 ## Progressive Web App (PWA)
 
@@ -525,80 +537,43 @@ Consider Supabase Pro and/or Vercel Pro when one or more conditions are consiste
 
 ## Testing
 
-Validate every change on localhost first, then push. Use at least two accounts (an owner and a member) for the full plan.
+### Local release check
 
-### Automated invitation database tests
+A browser at localhost can still write to the hosted project selected by Vite. Use the following sequence for each database or authorization change. The repository includes local Supabase configuration and a CI workflow that runs the same automated checks.
 
-The invitation acceptance regression tests exercise both definitions in `supabase/schema.sql` and `supabase/live_db_patch_invitations.sql`. They run in a transaction and roll back all schema and fixture changes. Run them only against the default local Supabase database, never a hosted project:
+1. Install Node 22.12+ (or a supported newer LTS), Docker Desktop with its Linux container engine running, Supabase CLI (3.8.0 also works with the checked-in configuration), and the PostgreSQL client tools. Open PowerShell in the repo. Verify `docker info`, `supabase --version`, and `psql --version`. CI pins its CLI version in `.github/workflows/release-check.yml`. The checked-in local database uses PostgreSQL 15. Compare the hosted major version with `show server_version;` when preparing an upgrade rehearsal.
+2. Install the locked frontend dependencies and run the standalone tests and production build.
 
-```powershell
-supabase init
-supabase start
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f "supabase\manual-tests\accept_trip_invitation.sql"
-```
+   ```powershell
+   npm.cmd ci
+   npm.cmd audit
+   npm.cmd test
+   npm.cmd run build
+   ```
 
-Supabase CLI, Docker Desktop, and `psql` are required. The test script refuses a database other than `postgres` or a TLS connection.
+3. Start the disposable database stack from this checkout. The checked-in config supplies the project settings. A hosted login or project link is unnecessary. The first start downloads container images.
 
-### Localhost testing guide
+   ```powershell
+   supabase start
+   supabase status
+   npm.cmd run test:db
+   ```
 
-This section is the default workflow for every feature branch.
+   The CLI can report an unlinked project during a successful local run. The Windows analytics warning does not affect these checks. Keep Docker daemon settings as installed. The CLI prints development credentials and reports network-accessible bindings, so use the default stack on a trusted development network and share only the test summary.
 
-#### Goal
+   The runner connects exclusively to PostgreSQL at `127.0.0.1:54322`. It installs the schema transactionally, exercises both invitation definitions, checks access and ledger integrity with over 1,000 split rows, and races two claimants and two owners on separate connections. It cleans up its generated race fixture. The schema file remains the release artifact for this repository. A fresh local stack needs the schema application performed by the test runner. The local stack starts without seed data. If sample groups are wanted, run `psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/seed.sql` after the check.
 
-Validate all changes on localhost first, then push only after tests pass.
+4. In the same PowerShell window, set session-only Vite overrides. Copy the local public anon/publishable key from `supabase status`. Keep the existing hosted .env file available for its original environment. Start a fresh Vite process.
 
-#### Prerequisites
+   ```powershell
+   $env:VITE_SUPABASE_URL = 'http://127.0.0.1:54321'
+   $env:VITE_SUPABASE_ANON_KEY = '<local public key from supabase status>'
+   npm.cmd run dev -- --port 5173 --strictPort
+   ```
 
-1. Supabase project already created.
-2. Latest `supabase/schema.sql` already run in that project.
-3. `.env` configured with:
-
-```text
-VITE_SUPABASE_URL=your-project-url
-VITE_SUPABASE_ANON_KEY=your-anon-public-key
-```
-
-4. Node dependencies installed:
-
-```bash
-npm install
-```
-
-If you recently pulled branch updates, run `supabase/schema.sql` again before starting `npm run dev`.
-
-#### Run locally against Supabase
-
-1. Start dev server:
-
-```bash
-npm run dev
-```
-
-2. Open `http://127.0.0.1:5173`.
-3. Confirm app is in Supabase mode:
-   - You should NOT see the local demo mode banner.
-4. Sign in with email OTP and run the full test plan from the section above.
-5. Confirm your account appears as a member in a newly created group.
-
-### 5-minute localhost re-test
-
-Use this quick run after pulling branch changes.
-
-1. In Supabase SQL Editor, run:
-   - `supabase/schema.sql`
-2. Start local app:
-   - `npm run dev`
-3. Open `http://127.0.0.1:5173`.
-4. Sign in via email OTP.
-5. Create a new group and verify:
-   - group opens without error
-   - you appear under `Members`
-   - `Paid by` dropdown is populated
-6. Add one expense and verify balances update.
-7. Edit that expense and confirm totals rebalance.
-8. Delete that expense and confirm history/totals update.
-
-If anything looks wrong, run `supabase/debug_checks.sql` and inspect the result sets.
+5. Open `http://localhost:5173`. Confirm in DevTools > Network that auth and REST requests go to `127.0.0.1:54321`. Use two browser profiles and different test emails. Open each magic link from the local mail inbox URL printed by the CLI in the corresponding profile.
+6. Create a group and invite the second user. Try typing part of an invite, then paste the complete link and press Join. Test a followed invitation URL separately. Leave the original invitation tab open and open the magic link in a second tab in the same browser profile. Expect the second tab to open the group with the assigned role and remove the invite parameter. The original tab should receive the sign-in session without submitting the invitation again. Enter INR 100 split equally between both members. Expect INR 50 owed. Open the group in both profiles, record the same suggested payment from each, and confirm one settlement entry, zero balances, and total spent still INR 100. Check expense editing, deletion, archive/restore, both CSVs and the PDF. Continue with the [end-to-end checklist](#end-to-end-test-plan).
+7. Stop Vite with Ctrl+C and run `supabase stop`. Close the PowerShell window to discard its Vite environment overrides.
 
 #### Optional local demo mode check
 
@@ -680,19 +655,11 @@ Use at least two user accounts: `owner_user` and `member_user`.
 
 ### Branch-to-release workflow
 
-Use this as the default delivery sequence:
-
-1. Create/switch to feature branch.
-2. Implement code + SQL changes.
-3. Re-run latest `supabase/schema.sql` on the target Supabase test project.
-4. Run local validation on localhost (full E2E checklist).
-5. If tests pass:
-   - commit changes
-   - push branch to GitHub
-6. Open PR and review.
-7. Merge to `master` only after approval and passing checks.
-8. Apply SQL migration to production Supabase (if not already applied to prod).
-9. Confirm production deployment state on Vercel.
+1. Complete the local release check above and require a passing Release checks CI job on the PR.
+2. Rehearse upgrades on a separate staging project with representative old-format data. Run `supabase/ledger_audit.sql` against the existing schema first. Review missing shares, mismatched sums, cross-trip participants and groups without owners. Null creators indicate historical expenses requiring admin management. Confirm intentional unowned seed groups separately. Keep original entries until a human can establish any missing amounts.
+3. Apply the reviewed `supabase/schema.sql` as one transaction to staging. Reapply it and run the read-only audit again. Point a preview build at staging. Verify two-account access, Auth redirect allowlists, invitation email delivery, reporting and stale settlement handling. Never run the fixture harness on a hosted project.
+4. Before production, record the tested commit, confirm the database target and verify a usable backup/restore path. Run the audit against production. Apply the same schema transaction, then deploy the matching frontend and refresh open clients. Older clients need a refresh to record settlements. In psql use `--single-transaction -v ON_ERROR_STOP=1 -f supabase/schema.sql`; in SQL Editor submit the schema between BEGIN and COMMIT together.
+5. Smoke-test sign-in, opening an existing group, its spending total and exports. If validation fails, pause rollout, retain evidence and use the rehearsed recovery procedure. Reverting only the frontend does not reverse database changes.
 
 ### Are changes live immediately after push?
 
@@ -736,6 +703,8 @@ After merge/deploy:
 8. If the list of precached files changed, bump `CACHE_VERSION` in `public/sw.js`.
 
 ## SQL utilities
+
+Run `supabase/ledger_audit.sql` to review historical ledger inconsistencies, ownership and table grants before rollout. It only reads data.
 
 These helper SQL files are included in `supabase/`:
 
@@ -822,7 +791,7 @@ NOTIFY pgrst, 'reload schema';
 
 ### If you see: `new row violates row-level security policy for table "user_profiles"`
 
-This means your `user_profiles` RLS insert/update policy is not active in the connected project.
+Check the installed schema, function privileges, and which project the browser is contacting.
 
 Fix steps:
 
@@ -835,49 +804,7 @@ NOTIFY pgrst, 'reload schema';
 
 3. Refresh localhost and retry.
 
-Quick policy verification:
-
-```sql
-select policyname, cmd
-from pg_policies
-where schemaname = 'public'
-  and tablename = 'user_profiles'
-order by policyname;
-```
-
-You should see insert/update policies for authenticated users on own profile rows.
-
-If you only see the SELECT policy, your schema update was only partially applied.
-Run this idempotent repair block:
-
-```sql
-alter table public.user_profiles enable row level security;
-
-drop policy if exists "users can read own and group profiles" on public.user_profiles;
-drop policy if exists "users can insert own profile" on public.user_profiles;
-drop policy if exists "users can update own profile" on public.user_profiles;
-
-create policy "users can read own and group profiles"
-on public.user_profiles
-for select
-to authenticated
-using (can_view_user_profile(user_id));
-
-create policy "users can insert own profile"
-on public.user_profiles
-for insert
-to authenticated
-with check (user_id = auth.uid());
-
-create policy "users can update own profile"
-on public.user_profiles
-for update
-to authenticated
-using (user_id = auth.uid())
-with check (user_id = auth.uid());
-
-NOTIFY pgrst, 'reload schema';
-```
+Profile writes go through the profile RPC and auth trigger. Reapply the reviewed schema transaction and verify the authenticated role can execute `update_my_display_name(text)`.
 
 ### If free-tier limits are reached
 
@@ -921,12 +848,7 @@ This came from an older `save_expense_with_splits` that used a local variable na
 
 ### If you see: `Could not choose the best candidate function` (PGRST203) for `save_expense_with_splits`
 
-The database has two overloads of the function (the old 8-parameter one and the current one with `p_is_settlement`). Remove the old one; the latest `schema.sql` does this for you, or run once:
-
-```sql
-drop function if exists public.save_expense_with_splits(uuid, text, numeric, uuid, text, date, jsonb, uuid);
-NOTIFY pgrst, 'reload schema';
-```
+Reapply the current schema as a transaction. It removes both older signatures before defining the request-ID and ledger-version parameters. Refresh clients after deployment.
 
 ### If you see: `email rate limit exceeded` or `Error sending magic link email`
 
@@ -957,6 +879,10 @@ Invite tokens are single-use. If you already joined, open the group from your li
 `@vitejs/plugin-react` 4.x does not support Vite 8 yet. Keep `vite` on `^7` in `package.json` and commit the matching `package-lock.json`.
 
 ## Known limitations and ideas
+
+### Queued project work
+
+- [ ] **Repeatable backup restore and schema upgrade rehearsal.** The production `public` archive passed a readability check and contains data entries for all seven application tables. The rehearsal stack was stopped before any production data was loaded. Resume by preparing an isolated PostgreSQL 17 environment with the required Supabase roles and Auth dependencies. Keep the archive outside Git. Complete when a documented procedure restores the archive, applies the candidate schema, and compares row counts, ledger totals, and audit findings before and after the upgrade. Supabase Auth account recovery is outside the scope of this archive.
 
 Known limitations:
 
