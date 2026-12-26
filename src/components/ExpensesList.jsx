@@ -63,15 +63,16 @@ function formatExpenseDate(value) {
  * @param {Array<Object>} props.expenses - Newest-first (by the sort order `App.jsx`/`lib/localStore.js` already applied). Each needs `splits` already attached.
  * @param {Array<{id: string, name: string}>} props.members - All trip members, for the "Paid by" / participant selectors in the edit form (distinct from `memberMap`, which is for display).
  * @param {Object<string, string>} props.memberMap - `member_id -> name` lookup, used to render "Paid by X" and each split chip without re-scanning `members`.
- * @param {boolean} props.canManageExpenses - Shows/hides the Edit and Delete buttons entirely (not just disables them). Server-side, edit/delete is further restricted to the expense's creator or a group admin/owner - this prop does not encode that distinction, so a `true` here does not guarantee every edit/delete will succeed.
- * @param {(expenseId: string, payload: Object) => Promise<boolean>} props.onEditExpense - Resolves `true` on success (closes the edit form) or `false` on failure (leaves it open so the user can retry) - unlike `ExpenseForm.jsx`'s `onAddExpense`, which has no return value contract.
+ * @param {Function} props.canManageExpense - Checks creator or administrator access for this expense.
+ * @param {(expenseId: string, payload: Object) => Promise<boolean>} props.onEditExpense - Resolves `true` on success (closes the edit form) or `false` on failure (leaves it open so the user can retry).
  * @param {(expenseId: string) => void} props.onDeleteExpense - Called when Delete is clicked. This component asks for no confirmation itself; `App.jsx`'s `handleDeleteExpense` shows the confirmation dialog before anything is deleted.
  */
 export default function ExpensesList({
   expenses,
   members,
   memberMap,
-  canManageExpenses,
+  canManageExpense,
+  saving,
   onEditExpense,
   onDeleteExpense
 }) {
@@ -185,9 +186,14 @@ export default function ExpensesList({
       return;
     }
 
-    const splits = splitType === 'equal'
-      ? buildEqualSplits(selectedMemberIds, amount)
-      : manualSplits.map((item) => ({ ...item, share_amount: Number(item.share_amount || 0) }));
+    const original = expenses.find(item => item.id === editingExpenseId);
+    const sameAllocation = original?.split_type === 'equal' && Number(amount) === Number(original.amount)
+      && selectedMemberIds.length === original.splits.length
+      && original.splits.every(split => selectedMemberIds.includes(split.member_id));
+    let splits = manualSplits.map(item => ({ ...item, share_amount: Number(item.share_amount || 0) }));
+    if (splitType === 'equal') {
+      splits = sameAllocation ? original.splits : buildEqualSplits(selectedMemberIds, amount);
+    }
 
     const didSave = await onEditExpense(editingExpenseId, {
       description,
@@ -228,7 +234,7 @@ export default function ExpensesList({
               </div>
               <div className="stack mini align-end-text">
                 <strong>INR {Number(expense.amount).toFixed(2)}</strong>
-                {canManageExpenses ? (
+                {canManageExpense(expense) ? (
                   <div className="row wrap-gap">
                     <button className="secondary-button small" type="button" onClick={() => startEditing(expense)}>
                       Edit
@@ -327,7 +333,7 @@ export default function ExpensesList({
                 )}
                 {formError ? <p className="form-error">{formError}</p> : null}
                 <div className="row wrap-gap">
-                  <button type="submit">Save changes</button>
+                  <button type="submit" disabled={saving}>Save changes</button>
                   <button type="button" className="secondary-button" onClick={cancelEditing}>
                     Cancel
                   </button>

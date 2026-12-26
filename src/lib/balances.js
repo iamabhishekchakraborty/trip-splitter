@@ -5,11 +5,7 @@
  * and returns plain data out, which is what keeps it usable from either
  * data source and easy to unit test in isolation.
  *
- * All monetary values are plain JavaScript numbers rounded to 2 decimal
- * places with `Number(x.toFixed(2))`. This is adequate for the amounts
- * typically involved in trip-splitting, but is not exact decimal
- * arithmetic - see the note on `buildEqualSplits` for the one place
- * rounding behaviour actually matters to correctness.
+ * Paid amounts and shares are accumulated in integer paise and displayed in INR.
  */
 
 /**
@@ -43,21 +39,21 @@ export function computeMemberSummary(members, expenses) {
     if (!summaryMap[expense.paid_by]) {
       summaryMap[expense.paid_by] = { paid: 0, share: 0 };
     }
-    summaryMap[expense.paid_by].paid += amount;
+    summaryMap[expense.paid_by].paid += Math.round(amount * 100);
 
     expense.splits.forEach((split) => {
       const shareAmount = Number(split.share_amount || 0);
       if (!summaryMap[split.member_id]) {
         summaryMap[split.member_id] = { paid: 0, share: 0 };
       }
-      summaryMap[split.member_id].share += shareAmount;
+      summaryMap[split.member_id].share += Math.round(shareAmount * 100);
     });
   });
 
   return members.map((member) => {
     const summary = summaryMap[member.id] || { paid: 0, share: 0 };
-    const paid = Number(summary.paid.toFixed(2));
-    const share = Number(summary.share.toFixed(2));
+    const paid = summary.paid / 100;
+    const share = summary.share / 100;
 
     return {
       ...member,
@@ -143,31 +139,38 @@ export function simplifySettlements(balances) {
   return settlements;
 }
 
-/**
- * Splits an amount evenly across a set of members, with any leftover
- * paise from rounding assigned to the **last** member in `memberIds` so
- * the splits always sum exactly to `totalAmount`. This matters because
- * `save_expense_with_splits` (the Postgres RPC) rejects an expense if
- * its splits do not sum to the amount within 0.01 - without this
- * remainder correction, an equal split of e.g. 100 among 3 members
- * (33.33 x 3 = 99.99) would fail that server-side check.
- *
- * Used both when first choosing "Equal split" and whenever the amount
- * or participant list changes afterwards (`ExpenseForm.jsx`,
- * `ExpensesList.jsx`) - it is *not* applied to settlement expenses,
- * which always use a single manual split for the exact settled amount.
- *
- * @param {Array<string>} memberIds - Member ids to split across, in the order the remainder should be assigned (last id gets the remainder).
- * @param {number|string} totalAmount - The amount to split. Coerced with `Number(...)`.
- * @returns {Array<{member_id: string, share_amount: number}>} Empty array if `memberIds` is empty or `totalAmount` is falsy/zero.
- */
+/** Convert database-compatible monetary amounts to exact integer paise. */
+function paise(value) {
+  if (!/^\d+(?:\.\d{1,2})?$/.test(String(value))) return NaN;
+  const amount = Number(value);
+  return amount <= 9999999999.99 ? Math.round(amount * 100) : NaN;
+}
+
 export function buildEqualSplits(memberIds, totalAmount) {
-  const amount = Number(totalAmount || 0);
-  if (!memberIds.length || !amount) return [];
-  const base = Number((amount / memberIds.length).toFixed(2));
-  const splits = memberIds.map((memberId) => ({ member_id: memberId, share_amount: base }));
-  const assigned = Number((base * memberIds.length).toFixed(2));
-  const diff = Number((amount - assigned).toFixed(2));
-  if (diff !== 0) splits[splits.length - 1].share_amount = Number((splits[splits.length - 1].share_amount + diff).toFixed(2));
-  return splits;
+  const total = paise(totalAmount);
+  if (!memberIds.length || !total) return [];
+  const base = Math.floor(total / memberIds.length);
+  const remainder = total % memberIds.length;
+  return memberIds.map((member_id, index) => ({
+    member_id, share_amount: (base + Number(index < remainder)) / 100
+  }));
+}
+
+export function validateExpense(expense, members) {
+  const ids = new Set(members.map(member => member.id));
+  const amount = paise(expense.amount);
+  if (!(amount > 0)) throw new Error("Enter a positive amount with up to two decimal places.");
+  if (!ids.has(expense.paid_by)) throw new Error("The payer must belong to this trip.");
+  if (!Array.isArray(expense.splits) || !expense.splits.length) throw new Error("Expense split details are missing.");
+  const seen = new Set();
+  let total = 0;
+  for (const split of expense.splits) {
+    const share = paise(split.share_amount);
+    if (!ids.has(split.member_id) || seen.has(split.member_id) || !Number.isFinite(share)) {
+      throw new Error("Each share needs a distinct trip member and a nonnegative amount in whole paise.");
+    }
+    seen.add(split.member_id);
+    total += share;
+  }
+  if (total !== amount) throw new Error("Split total must match the expense amount exactly.");
 }
