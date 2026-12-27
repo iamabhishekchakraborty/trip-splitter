@@ -5,8 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test tests/ledger.test.js",
+    "test": "npm run test:unit",
+    "test:unit": "node --test tests/ledger.test.js",
     "test:db": "node tests/database.mjs",
+    "test:e2e": "cucumber-js",
+    "test:smoke": "cucumber-js --tags @smoke",
+    "test:api": "cucumber-js --tags @api",
+    "test:visual": "cucumber-js --tags @visual",
+    "test:visual:approve": "node tests/e2e/approve-visuals.mjs",
+    "test:known": "cucumber-js --profile known",
+    "test:regression": "npm run test:unit && npm run test:db && npm run test:e2e",
+    "test:all": "npm run test:regression && npm run build",
+    "test:report": "node tests/e2e/report.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },
@@ -17,8 +27,14 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
+  "overrides": {
+    "@cucumber/cucumber": { "semver": "^7.8.6" }
+  },
   "devDependencies": {
+    "@cucumber/cucumber": "^13.3.0",
+    "@playwright/test": "^1.66.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "csv-parse": "^7.0.3",
     "vite": "^7.3.5"
   }
 }

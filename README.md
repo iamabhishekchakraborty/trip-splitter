@@ -141,7 +141,7 @@ Design principles:
 
 ### Prerequisites
 
-- Node.js 20.19+ (or 22.12+) and npm - required by Vite 7
+- Node.js 22.12+ on the 22.x line or Node 24 LTS and npm for Vite and the Cucumber test runner
 - (Supabase mode only) a free Supabase project
 
 ### Local demo mode (no backend)
@@ -539,6 +539,20 @@ Consider Supabase Pro and/or Vercel Pro when one or more conditions are consiste
 
 ## Testing
 
+Start with the [automation guide](docs/TESTING.md) for prerequisites, the manual-to-automated coverage map, fixtures and cleanup, reports, CI and how to add scenarios. The suite exercises the real app with Playwright, Cucumber, local Supabase, REST and Mailpit. A separate known-defect profile tracks upcoming work.
+
+With Docker running, the short path from a clean checkout is
+
+```powershell
+npm.cmd ci
+npx.cmd playwright install chromium --only-shell
+supabase start
+npm.cmd run test:all
+npm.cmd run test:report
+```
+
+Leave port 5173 free or run this checkout with the local Supabase URL and anon key. The runner verifies the target before creating accounts. The report is local at http://127.0.0.1:4174/. Use Ctrl+C to stop the report server.
+
 ### Local release check
 
 A browser at localhost can still write to the hosted project selected by Vite. Use the following sequence for each database or authorization change. The repository includes local Supabase configuration and a CI workflow that runs the same automated checks.
@@ -565,7 +579,7 @@ A browser at localhost can still write to the hosted project selected by Vite. U
 
    The runner connects exclusively to PostgreSQL at `127.0.0.1:54322`. It installs the schema transactionally, exercises both invitation definitions, checks access and ledger integrity with over 1,000 split rows, checks trip and profile privacy, and races two owner demotions on separate connections. It cleans up its generated race fixture. The schema file remains the release artifact for this repository. A fresh local stack needs the schema application performed by the test runner. The local stack starts without seed data. If sample groups are wanted, run `psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/seed.sql` after the check.
 
-4. In the same PowerShell window, set session-only Vite overrides. Copy the local public anon/publishable key from `supabase status`. Keep the existing hosted .env file available for its original environment. Start a fresh Vite process.
+4. Run `npm.cmd run test:e2e` for browser and REST regression. For additional manual testing, set session-only Vite overrides in the same PowerShell window. Copy the local public anon key from `supabase status`. Keep the existing hosted .env file available for its original environment. Start a fresh Vite process.
 
    ```powershell
    $env:VITE_SUPABASE_URL = 'http://127.0.0.1:54321'

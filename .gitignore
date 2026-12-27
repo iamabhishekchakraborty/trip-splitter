@@ -25,6 +25,7 @@ Thumbs.db
 .idea/
 
 # Tool caches
+/test-results/
 .eslintcache
 .vite/
 coverage/
