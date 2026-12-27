@@ -19,6 +19,7 @@ drop function if exists public.save_expense_with_splits(uuid, text, numeric, uui
 
 -- Remove app RPC/helper functions
 drop function if exists public.update_my_display_name(text) cascade;
+drop function if exists public.sync_participant_name(uuid, uuid, text) cascade;
 drop function if exists public.ensure_trip_member_record(uuid, uuid) cascade;
 drop function if exists public.preferred_display_name(uuid) cascade;
 drop function if exists public.delete_expense_with_permission(uuid) cascade;

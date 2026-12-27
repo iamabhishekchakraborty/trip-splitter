@@ -83,7 +83,14 @@ Then('the three downloads agree on the trip, payments and settlement', async fun
   ]));
   const table = parse(summary, { relax_column_count: true, skip_empty_lines: true });
   expect(table[2].slice(0, 2)).toEqual([this.name, '16000.00']);
-  for (const name of ['Owner', 'Rahul']) expect(table.find(r => r[0] === name).slice(-2)).toEqual(['0', 'Settled']);
+  const amounts = [
+    ['Owner', '10000.00', '8000.00', '0.00', '2000.00'],
+    ['Rahul', '6000.00', '8000.00', '2000.00', '0.00']
+  ];
+  expect(table.find(r => r[0] === 'Member')).toEqual([
+    'Member', 'Expenses paid', 'Expense share', 'Settlements sent', 'Settlements received', 'Net Position', 'Status'
+  ]);
+  for (const row of amounts) expect(table.find(r => r[0] === row[0])).toEqual([...row, '0', 'Settled']);
   expect(table.at(-1)[0]).toBe('Everyone is settled');
 
   // The current PDF is a raster image. Inspect the rendered source as well as the download.
@@ -92,6 +99,8 @@ Then('the three downloads agree on the trip, payments and settlement', async fun
       for (const change of changes) for (const node of change.addedNodes) {
         if (node.textContent?.includes('Trip settlement report')) {
           window.reportText = node.textContent;
+          window.reportRows = Array.from(node.querySelector('table').tBodies[0].rows,
+            row => Array.from(row.cells, cell => cell.textContent.trim()));
           observer.disconnect();
         }
       }
@@ -102,6 +111,10 @@ Then('the three downloads agree on the trip, payments and settlement', async fun
   const report = await page.evaluate(() => window.reportText);
   for (const value of [this.name, '16000.00', 'Airport cab', 'Hotel booking', '2000.00', 'Everyone is settled']) {
     expect(report).toContain(value);
+  }
+  const pdfRows = await page.evaluate(() => window.reportRows);
+  for (const [name, ...values] of amounts) {
+    expect(pdfRows.find(r => r[0] === name)).toEqual([name, ...values.map(v => 'INR ' + v), 'INR 0.00', 'Settled']);
   }
   expect(report).not.toMatch(/@example\.test|\?invite=/);
   expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');

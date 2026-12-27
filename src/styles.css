@@ -258,6 +258,10 @@ h2 { font-size: var(--text-lg); }
   border-bottom: 1px dashed rgba(40, 37, 29, 0.08);
   font-size: var(--text-sm);
 }
+.summary-transfers {
+  grid-column: 1 / -1;
+  color: var(--color-text-muted);
+}
 .summary-row strong,
 .summary-header span:not(:first-child),
 .summary-row span:not(:first-child) {

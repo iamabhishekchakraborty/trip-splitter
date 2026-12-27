@@ -87,27 +87,6 @@ function isSchemaCacheError(errorLike) {
 }
 
 /**
- * Detects a "column does not exist" error for one specific column, in
- * either of the two wordings Postgres produces (`column t.c does not
- * exist` and `column "c" of relation "t" does not exist`).
- *
- * It does not match PostgREST's "Could not find the 'c' column of 't'
- * in the schema cache" wording - that case is covered by
- * {@link isSchemaCacheError}.
- *
- * @param {string|{message?: string}|null|undefined} errorLike
- * @param {string} tableName
- * @param {string} columnName
- * @returns {boolean}
- */
-function isMissingColumnError(errorLike, tableName, columnName) {
-  const message = typeof errorLike === 'string' ? errorLike : errorLike?.message || '';
-  const one = `column ${tableName}.${columnName} does not exist`;
-  const two = `column "${columnName}" of relation "${tableName}" does not exist`;
-  return message.includes(one) || message.includes(two);
-}
-
-/**
  * Pulls the missing object's name out of a schema-cache error message,
  * for display. Looks for a table first (`table 'x'`), then a function
  * (`function name(`).
@@ -634,70 +613,7 @@ export default function App() {
     setCurrentProfile(null);
   }
 
-  /**
-   * Renames the signed-in user's member row in the open trip to
-   * `displayName`, then reloads that trip so the UI shows it. Does
-   * nothing if no trip is open or nobody is signed in. Despite its name
-   * it only updates (the user's rows in other trips keep their old
-   * names); the one insert is a legacy path for databases without
-   * `members.user_id`.
-   *
-   * If the user has no member row in this trip, the update matches
-   * nothing and nothing happens. Member names are unique within a trip,
-   * so renaming to a name another member already uses fails: the
-   * database error is shown in the error banner while the profile name,
-   * saved just before, stays changed.
-   *
-   * @param {string} displayName
-   * @returns {Promise<void>}
-   */
-  async function tryUpsertMemberNameForCurrentTrip(displayName) {
-    if (!selectedTripId || !session?.user?.id) return;
-
-    const { error: memberUpdateError } = await supabase
-      .from('members')
-      .update({ name: displayName })
-      .eq('trip_id', selectedTripId)
-      .eq('user_id', session.user.id);
-
-    if (memberUpdateError) {
-      if (isMissingColumnError(memberUpdateError, 'members', 'user_id')) {
-        const { error: legacyInsertError } = await supabase
-          .from('members')
-          .insert({
-            trip_id: selectedTripId,
-            name: displayName
-          });
-
-        if (legacyInsertError && legacyInsertError.code !== '23505') {
-          setError(getFriendlyErrorMessage(legacyInsertError));
-          return;
-        }
-      } else {
-        setError(getFriendlyErrorMessage(memberUpdateError));
-        return;
-      }
-    }
-
-    await loadTripData(selectedTripId);
-  }
-
-  /**
-   * Saves a new display name. Does nothing in local mode or when signed
-   * out.
-   *
-   * Saves to the profile through the `update_my_display_name` RPC and
-   * refreshes `currentProfile`. If the database refuses with an
-   * access-rule error (`42501` on `user_profiles`), the name is still
-   * used for this session and an info message says it could not be saved
-   * globally; any other error stops here with an error banner. If a trip
-   * is open, the user's member row in that trip is renamed too
-   * (`tryUpsertMemberNameForCurrentTrip`); their rows in other trips are
-   * not.
-   *
-   * @param {string} displayName
-   * @returns {Promise<void>}
-   */
+  // One transaction updates the account and every active trip.
   async function handleUpdateDisplayName(displayName) {
     if (isLocalMode || !session?.user) return;
 
@@ -706,36 +622,11 @@ export default function App() {
       .single();
 
     if (profileError) {
-      const profileMessage = getFriendlyErrorMessage(profileError);
-      if (
-        profileError.code === '42501' &&
-        (profileMessage.includes('user_profiles') || profileMessage.toLowerCase().includes('row-level security'))
-      ) {
-        setInfo(
-          'Display name could not be saved to global profile due to current DB policy state. It will still be used in this session/group.'
-        );
-        setCurrentProfile((current) => ({
-          user_id: session.user.id,
-          email: current?.email || session.user.email || '',
-          display_name: displayName
-        }));
-      } else {
-        setError(profileMessage);
-        return;
-      }
+      setError(getFriendlyErrorMessage(profileError));
+      return;
     }
-
-    if (profile) {
-      setCurrentProfile({
-        user_id: session.user.id,
-        email: profile.email || session.user.email || '',
-        display_name: profile.display_name || displayName
-      });
-    }
-
-    if (selectedTripId && !archived) {
-      await tryUpsertMemberNameForCurrentTrip(displayName);
-    }
+    setCurrentProfile(profile);
+    if (selectedTripId && !archived) await loadTripData(selectedTripId);
   }
 
   /**
@@ -1057,7 +948,7 @@ export default function App() {
     }
 
     try {
-      validateExpense(payload, members);
+      validateExpense(payload, activeMembers);
     } catch (err) {
       setError(err.message);
       return false;
@@ -1401,25 +1292,18 @@ export default function App() {
 
   /*
    * Derived values, recomputed only when their inputs change.
-   * - memberSummary: each member's paid / share / net (lib/balances.js).
-   *   Settlement expenses are included, because they are real payments.
-   * - balances: an unchanged copy of memberSummary; the extra step has
-   *   no effect.
-   * - settlements: the *suggested* transfers that would settle the
-   *   group, computed from balances. These are not the recorded
-   *   settlement expenses.
+   * - activeMembers: current accounts and guests for new expenses.
+   * - memberSummary: spending and transfers, including former participants with history.
+   * - settlements: suggested payments calculated from the remaining balances.
    * - totalSpent: the sum of real expenses; settlement entries are
    *   excluded.
    * - memberMap: a { memberId: name } lookup for ExpensesList.
    * - headerAccountSlot: the compact account panel for the header; only
    *   present when signed in (Supabase mode).
    */
+  const activeMembers = useMemo(() => members.filter(m => m.active !== false), [members]);
   const memberSummary = useMemo(() => computeMemberSummary(members, expenses), [members, expenses]);
-  const balances = useMemo(
-    () => memberSummary.map((member) => ({ ...member, balance: member.balance })),
-    [memberSummary]
-  );
-  const settlements = useMemo(() => simplifySettlements(balances), [balances]);
+  const settlements = useMemo(() => simplifySettlements(memberSummary), [memberSummary]);
   // Settlement rows are transfers between members, not spending - exclude them from the total.
   const totalSpent = useMemo(
     () => expenses.filter((item) => !item.is_settlement).reduce((sum, item) => sum + Number(item.amount || 0), 0),
@@ -1497,8 +1381,8 @@ export default function App() {
                 </div>
               )}
               <section className={archived ? 'stack' : 'grid-panel main-grid'}>
-                <MembersPanel members={members} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin && !archived} />
-                {!archived && <ExpenseForm members={members} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />}
+                <MembersPanel members={activeMembers} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin && !archived} />
+                {!archived && <ExpenseForm members={activeMembers} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />}
               </section>
               {!isLocalMode && currentRole ? (
                 <GroupAccessPanel

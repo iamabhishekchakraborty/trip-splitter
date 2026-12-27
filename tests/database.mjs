@@ -23,7 +23,8 @@ await psql(['-f', 'supabase/manual-tests/accept_trip_invitation.sql']);
 await psql(['-f', 'supabase/manual-tests/ledger.sql']);
 await psql(['-f', 'supabase/manual-tests/access.sql']);
 await psql(['-f', 'supabase/manual-tests/privacy.sql']);
-console.log('Schema, invitation, ledger, access and privacy checks passed.');
+await psql(['-f', 'supabase/manual-tests/participants.sql']);
+console.log('Schema, invitation, ledger, access, participants and privacy checks passed.');
 
 // Hold the trip row in a third session until both clients are queued for it.
 // The isolated fixture is committed so all three connections can see it.

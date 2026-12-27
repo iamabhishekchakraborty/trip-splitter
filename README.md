@@ -227,7 +227,9 @@ In the Supabase dashboard, go to Authentication:
 
 - Sign in with your email (Supabase mode), then create a group. The creator becomes the group `owner` and gets a member record automatically.
 - **Members** are the names that appear in expense splits. Every user who creates or joins a group gets one automatically (named after their display name). Owners and admins can also add *guest* names for people who don't have accounts.
-- Set your display name from the account panel in the header. It is stored on your profile and applied to your member name in the current group where possible.
+- Save your display name from home or inside a group. One transaction updates all current, active memberships. Existing name differences reconcile on the next save, rejoin or restore. Archived groups keep their names until restored. A duplicate gets a group-specific suffix such as ` (2)`. Reopen a group in another browser to see the latest names. Saved descriptions keep their original text.
+- Group counts and new expense choices include current accounts and guests. Removing access retains the ledger ID for rejoining. A former member appears in the summary only when referenced by a payment or split. Existing entries can keep that person in their original role, and outstanding balances can still be settled. A stale form cannot add them to a new expense.
+- Apply `supabase/schema.sql` before updating the client. The ledger now returns an `active` flag and name changes go through `update_my_display_name` exclusively.
 
 ### Expenses
 
@@ -245,13 +247,14 @@ The Balances panel shows each member's paid, share and net position, plus the **
 - The app records a *settlement entry*: description `Settlement: A paid B`, dated today, paid by the debtor, with a single split assigned to the recipient for the full amount.
 - A settlement is stored as an ordinary expense row with `is_settlement = true`. There is no separate settlements table, so balances, history, permissions and exports all work unchanged and no extra security surface was added.
 - Settlement entries show a money-with-wings icon and a "Settlement" label in the history. They are **excluded from "Total spent" and from a group's expense count**, because a settlement moves money between members rather than spending it. They still appear in the expense history and in the exports, where they are explicitly marked (see [Exports](#exports)).
-- When editing a settlement, its split type and participants are fixed and not shown as editable controls - only description, amount, date and payer can change. Editing the amount correctly updates the single recipient's share to match (no rounding drift); to change who is involved, delete the entry and record a new settlement instead.
+- The member summary tracks expense payments and shares separately from transfers. Net = expenses paid - expense share + transfers sent - transfers received. A positive net means money is due to that person.
+- A settlement edit can change its description, date or amount. An increase must fit the remaining debt and credit. To change either party, delete the transfer and record a new one.
 
 ### Exports
 
 Use the buttons in the group header:
 
-- **Settlement CSV**: trip total, one row per member with paid / share / net and a status (Receives / Pays / Settled), and the suggested transfers. Best for sharing how to settle up.
+- **Settlement CSV**: trip total, one row per member with Expenses paid / Expense share / Settlements sent / Settlements received / Net Position and a status (Receives / Pays / Settled), and the suggested transfers. Best for sharing how to settle up.
 - **Expense CSV**: one row per expense with a `Type` column (`Expense` or `Settlement`), payer, split method, readable split details and timestamps. Best for reviewing what made up the total.
 - **PDF report**: total spent, member summary, suggested transfers and the detailed expense history (settlements are labelled). It is rendered in the browser (`jspdf` + `html2canvas`) and downloaded directly as a `.pdf`, with no print dialog and no popup, so popup blockers are not an issue.
 
@@ -372,8 +375,9 @@ Application RPCs and related helpers:
 | `update_trip_member_role(p_trip_id, p_user_id, p_role)` | Changes a role; refuses to demote the last owner | Owner |
 | `save_expense_with_splits(...)` | Creates or edits an expense and its splits in one call; validates membership and that splits sum to the amount; accepts `p_is_settlement`, `p_request_id` and `p_expected_version` | Group member (edit: creator or admin/owner) |
 | `delete_expense_with_permission(p_expense_id)` | Deletes an expense | Creator or admin / owner |
-| `update_my_display_name(p_display_name)` | Updates the caller's profile name (validated, max 80 chars) | Signed-in user |
+| `update_my_display_name(p_display_name)` | Updates the profile and every active membership atomically (max 80 characters) | Signed-in user |
 | `ensure_trip_member_record(p_trip_id, p_user_id)` | Creates the caller's `members` row for a trip if missing. Refuses any user id other than the caller's, and any trip the caller is not already a member of | Signed-in trip member (for themselves only) |
+| `sync_participant_name(p_trip_id, p_user_id, p_name)` | Resolves name collisions and preserves the ledger ID under the trip lock | Internal helper |
 | `preferred_display_name(target_user_id)` | Resolves the best available display name for a user | Internal helper |
 
 Internal helpers and triggers:
@@ -390,7 +394,7 @@ RLS is enabled on every table; all policies apply to the `authenticated` role.
 | Table | Select | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
 | `trips` | Trip member | Blocked (use `create_trip_with_owner`) | None (use `set_trip_archived`) | None |
-| `members` | Trip member | Owner/admin guest name and trip ID | Own name while a current member | None |
+| `members` | Trip member | Owner/admin guest name and trip ID | RPC for all active memberships | None |
 | `expenses` and `expense_splits` | Trip member | RPC | RPC | RPC |
 | `trip_memberships` | Trip member | RPC | RPC | RPC |
 | `trip_invitations` | Owner for active invites, admin for member links | RPC | RPC | None |

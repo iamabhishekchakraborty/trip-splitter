@@ -120,7 +120,7 @@ export default function ExpensesList({
       // Keep that single split's amount in sync with the amount field
       // directly (no division, so no rounding drift) - this makes
       // editing a settlement's amount work correctly, while editing
-      // anything else (date, description, payer) leaves the split
+      // anything else (date, description) leaves the split
       // numerically untouched, same as before.
       setManualSplits((current) => {
         const recipientId = current[0]?.member_id;
@@ -276,8 +276,8 @@ export default function ExpensesList({
                   </label>
                   <label>
                     <span>Paid by</span>
-                    <select value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
-                      {members.map((member) => (
+                    <select disabled={editingIsSettlement} value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
+                      {members.filter(m => m.active !== false || m.id === expense.paid_by).map((member) => (
                         <option key={member.id} value={member.id}>
                           {member.name}
                         </option>
@@ -300,7 +300,7 @@ export default function ExpensesList({
                       </select>
                     </label>
                     <div className="check-grid">
-                      {members.map((member) => (
+                      {members.filter(m => m.active !== false || expense.splits.some(s => s.member_id === m.id)).map((member) => (
                         <label className="check-option" key={member.id}>
                           <input
                             type="checkbox"

@@ -76,7 +76,7 @@ begin
   perform pg_temp.expect_denied(format('select create_trip_invitation(%L)',g));
   perform pg_temp.expect_denied(format('select ensure_trip_member_record(%L)',g));
   perform pg_temp.expect_denied(format('insert into members(trip_id,name) values(%L,''Added'')',g));
-  perform pg_temp.expect_denied(format('update members set name=''Changed'' where trip_id=%L and user_id=%L',g,o));
+  assert not has_column_privilege('authenticated','members','name','UPDATE'), 'Direct participant rename permitted';
   perform set_config('request.jwt.claim.sub',a::text,true);
   perform pg_temp.expect_denied(format('select set_trip_archived(%L,false)',g),'Only owners can archive or restore this group');
   perform set_config('request.jwt.claim.sub',m::text,true);

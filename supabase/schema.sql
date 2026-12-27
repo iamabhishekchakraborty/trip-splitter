@@ -279,6 +279,30 @@ drop trigger if exists guard_member_write on members;
 create trigger guard_member_write before insert or update on members
 for each row when (current_user = 'authenticated') execute function guard_member_write();
 
+-- Caller holds the trip lock. Keep the same ledger ID through removal and rejoin.
+create or replace function sync_participant_name(p_trip_id uuid, p_user_id uuid, p_name text)
+returns uuid language plpgsql set search_path = public as $$
+declare
+  candidate text := left(p_name, 80);
+  suffix text;
+  ordinal integer := 1;
+  participant_id uuid;
+begin
+  while exists (select from members where trip_id = p_trip_id and name = candidate
+                and user_id is distinct from p_user_id) loop
+    ordinal := ordinal + 1;
+    suffix := ' (' || ordinal || ')';
+    candidate := left(p_name, 80 - length(suffix)) || suffix;
+  end loop;
+
+  insert into members(trip_id, user_id, name) values (p_trip_id, p_user_id, candidate)
+  on conflict (trip_id, user_id) where user_id is not null do update set name = excluded.name
+  returning id into participant_id;
+  return participant_id;
+end;
+$$;
+revoke all on function sync_participant_name(uuid, uuid, text) from public, anon, authenticated;
+
 create or replace function ensure_trip_member_record(
   p_trip_id uuid,
   p_user_id uuid default null
@@ -290,9 +314,6 @@ set search_path = public
 as $$
 declare
   effective_user_id uuid;
-  effective_name text;
-  fallback_name text;
-  member_row_id uuid;
 begin
   effective_user_id := coalesce(p_user_id, auth.uid());
 
@@ -314,36 +335,7 @@ begin
   end if;
 
   perform lock_active_trip(p_trip_id);
-  effective_name := preferred_display_name(effective_user_id);
-  fallback_name := left(effective_name || ' ' || substr(effective_user_id::text, 1, 6), 80);
-
-  begin
-    insert into members (trip_id, user_id, name)
-    values (p_trip_id, effective_user_id, effective_name);
-  exception
-    when unique_violation then
-      begin
-        insert into members (trip_id, user_id, name)
-        values (p_trip_id, effective_user_id, fallback_name);
-      exception
-        when unique_violation then null;
-      end;
-  end;
-
-  select m.id into member_row_id
-  from members m
-  where m.trip_id = p_trip_id and m.user_id = effective_user_id
-  order by m.created_at asc
-  limit 1;
-
-  if member_row_id is not null then
-    update members
-    set user_id = effective_user_id
-    where id = member_row_id
-      and user_id is distinct from effective_user_id;
-  end if;
-
-  return member_row_id;
+  return sync_participant_name(p_trip_id, effective_user_id, preferred_display_name(effective_user_id));
 end;
 $$;
 
@@ -357,6 +349,7 @@ declare
   current_user_id uuid;
   clean_name text;
   profile_row user_profiles;
+  group_id uuid;
 begin
   current_user_id := auth.uid();
 
@@ -387,6 +380,16 @@ begin
     updated_at = now()
   returning * into profile_row;
 
+  -- Serialize multi-trip saves in a consistent order and recheck access after waiting.
+  for group_id in
+    select t.id from trips t join trip_memberships tm on tm.trip_id = t.id
+    where tm.user_id = current_user_id and t.archived_at is null
+    order by t.id for update of t
+  loop
+    if is_trip_member(group_id) then
+      perform sync_participant_name(group_id, current_user_id, clean_name);
+    end if;
+  end loop;
   return profile_row;
 end;
 $$;
@@ -435,6 +438,7 @@ as $$
 declare
   current_user_id uuid;
   updated_trip trips;
+  participant record;
 begin
   current_user_id := auth.uid();
 
@@ -456,6 +460,16 @@ begin
     raise exception 'Trip not found';
   end if;
 
+  if not p_archived then
+    for participant in
+      select tm.user_id, trim(up.display_name) as name from trip_memberships tm
+      join user_profiles up on up.user_id = tm.user_id
+      where tm.trip_id = p_trip_id and nullif(trim(up.display_name), '') is not null
+      order by tm.id
+    loop
+      perform sync_participant_name(p_trip_id, participant.user_id, participant.name);
+    end loop;
+  end if;
   return updated_trip;
 end;
 $$;
@@ -745,7 +759,7 @@ as $func$
 declare
   current_user_id uuid;
   v_expense_id uuid;
-  existing_creator uuid;
+  original expenses;
   current_version bigint;
   split_sum numeric(12,2);
   split_row jsonb;
@@ -786,9 +800,30 @@ begin
     raise exception 'At least one split is required';
   end if;
 
+  if p_expense_id is not null then
+    select * into original
+    from expenses
+    where id = p_expense_id and trip_id = p_trip_id;
+
+    if not found then
+      raise exception 'Expense not found';
+    end if;
+
+    if original.created_by is distinct from current_user_id and not is_trip_admin(p_trip_id) then
+      raise exception 'Only creator or admin can edit this expense';
+    end if;
+
+    if original.is_settlement is distinct from coalesce(p_is_settlement, false)
+       or (original.is_settlement and original.paid_by <> p_paid_by) then
+      raise exception 'Entry type and settlement parties are fixed';
+    end if;
+  end if;
+
   if not exists (
     select 1 from members m
     where m.id = p_paid_by and m.trip_id = p_trip_id
+      and (p_is_settlement or original.paid_by = m.id or (m.user_id is null or exists (select from trip_memberships tm
+        where tm.trip_id = m.trip_id and tm.user_id = m.user_id)))
   ) then
     raise exception 'Payer must be a member in this trip';
   end if;
@@ -808,6 +843,9 @@ begin
     if not exists (
       select 1 from members m
       where m.id = split_member_id and m.trip_id = p_trip_id
+        and (case when p_is_settlement then p_expense_id is null else (m.user_id is null or exists (select from trip_memberships tm
+        where tm.trip_id = m.trip_id and tm.user_id = m.user_id)) end
+          or exists (select from expense_splits es where es.expense_id = original.id and es.member_id = m.id))
     ) then
       raise exception 'Split member is not part of this trip';
     end if;
@@ -823,7 +861,7 @@ begin
     if p_split_type <> 'manual' or jsonb_array_length(p_splits) <> 1 or split_member_id = p_paid_by then
       raise exception 'A settlement requires one distinct recipient';
     end if;
-    if p_expense_id is null and exists (
+    if (p_expense_id is null or p_amount > original.amount) and exists (
       select 1 from (values (p_paid_by), (split_member_id)) as parties(member_id)
       cross join lateral (
         select coalesce((select sum(e.amount) from expenses e
@@ -832,8 +870,8 @@ begin
                          join expenses e on e.id = s.expense_id
                          where e.trip_id = p_trip_id and s.member_id = parties.member_id), 0) as net
       ) balance
-      where (parties.member_id = p_paid_by and balance.net > -p_amount)
-         or (parties.member_id = split_member_id and balance.net < p_amount)
+      where (parties.member_id = p_paid_by and balance.net > coalesce(original.amount, 0) - p_amount)
+         or (parties.member_id = split_member_id and balance.net < p_amount - coalesce(original.amount, 0))
     ) then
       raise exception 'Payment exceeds the current outstanding balance';
     end if;
@@ -851,18 +889,6 @@ begin
     )
     returning id into v_expense_id;
   else
-    select created_by into existing_creator
-    from expenses
-    where id = p_expense_id and trip_id = p_trip_id;
-
-    if not found then
-      raise exception 'Expense not found';
-    end if;
-
-    if existing_creator is distinct from current_user_id and not is_trip_admin(p_trip_id) then
-      raise exception 'Only creator or admin can edit this expense';
-    end if;
-
     update expenses
     set description = trim(p_description),
         amount = round(p_amount, 2),
@@ -999,11 +1025,6 @@ create policy "trip admin can delete members" on members
   for delete to authenticated
   using (is_trip_admin(trip_id));
 
-create policy "members can update own name" on members
-  for update to authenticated
-  using (user_id = auth.uid() and is_trip_member(trip_id))
-  with check (user_id = auth.uid() and is_trip_member(trip_id));
-
 -- expenses
 create policy "trip members can read expenses" on expenses
   for select to authenticated
@@ -1068,7 +1089,8 @@ language sql stable security invoker set search_path = public as $$
   select coalesce(jsonb_agg(to_jsonb(summary) order by created_at, id), '[]')
   from (
     select t.*, tm.role as "accessRole",
-      (select count(*) from members m where m.trip_id = t.id) as "memberCount",
+      (select count(*) from members m where m.trip_id = t.id and (m.user_id is null or exists (select from trip_memberships tm
+        where tm.trip_id = m.trip_id and tm.user_id = m.user_id))) as "memberCount",
       totals.n as "expenseCount", totals.amount as "totalSpent"
     from trips t left join trip_memberships tm on tm.trip_id = t.id and tm.user_id = auth.uid()
     cross join lateral (select count(*) as n, coalesce(sum(e.amount), 0) as amount
@@ -1080,7 +1102,8 @@ $$;
 create or replace function trip_ledger(p_trip_id uuid) returns jsonb
 language sql stable security invoker set search_path = public as $$
   select jsonb_build_object('trip', to_jsonb(t),
-    'members', (select coalesce(jsonb_agg(m order by m.created_at, m.id), '[]') from members m where m.trip_id = t.id),
+    'members', (select coalesce(jsonb_agg(to_jsonb(m) || jsonb_build_object('active', (m.user_id is null or exists (select from trip_memberships tm
+        where tm.trip_id = m.trip_id and tm.user_id = m.user_id))) order by m.created_at, m.id), '[]') from members m where m.trip_id = t.id),
     'memberships', (select coalesce(jsonb_agg(to_jsonb(tm) || jsonb_build_object('display_name', m.name) order by tm.created_at, tm.id), '[]')
       from trip_memberships tm left join members m on m.trip_id = tm.trip_id and m.user_id = tm.user_id where tm.trip_id = t.id),
     'expenses', (select coalesce(jsonb_agg((to_jsonb(e) - 'request_id') || jsonb_build_object('splits',
@@ -1092,7 +1115,8 @@ $$;
 -- Explicit API grants work on projects with either legacy or restricted default privileges.
 revoke all on trips, members, expenses, expense_splits, trip_memberships, trip_invitations, user_profiles from public, anon, authenticated;
 grant select on trips, members, expenses, expense_splits, trip_memberships, trip_invitations, user_profiles to authenticated;
-grant insert (trip_id, name), update (name) on members to authenticated;
+revoke update (name) on members from public, anon, authenticated;
+grant insert (trip_id, name) on members to authenticated;
 
 do $$
 declare

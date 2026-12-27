@@ -6,12 +6,7 @@
  * (CSV) or an in-memory canvas (PDF) and handed to the browser's
  * native download mechanism.
  *
- * Settlement expenses (`expense.is_settlement === true`) are included
- * alongside regular ones in every export - they are never filtered
- * out, which matches `computeMemberSummary` in `lib/balances.js`
- * (also including settlements in each member's paid/share/net). Only
- * `App.jsx`'s "Total spent" figure excludes them, not the exports.
- *
+ * Summary totals separate spending from transfers.
  * Where an export lists individual expenses - {@link
  * downloadExpensesCsv} and the PDF's expense-details section in
  * {@link buildReportHtml} - a settlement row is explicitly marked
@@ -160,21 +155,23 @@ export function downloadExpensesCsv({ tripName, expenses, members }) {
 /**
  * Downloads a CSV with three sections: the trip total, one row per
  * member from {@link module:lib/balances.computeMemberSummary} (paid /
- * share / net / status), and the suggested transfers from
+ * share / sent / received / net / status), and the suggested transfers from
  * {@link module:lib/balances.simplifySettlements}. If the group is
  * already settled, the transfers section has a single
  * "Everyone is settled" row instead of being empty.
  *
- * @param {{tripName?: string, totalSpent: number, memberSummary: Array<{name: string, paid: number, share: number, balance: number}>, settlements: Array<{from: string, to: string, amount: number}>}} params
+ * @param {{tripName?: string, totalSpent: number, memberSummary: Array<{name: string, paid: number, share: number, sent: number, received: number, balance: number}>, settlements: Array<{from: string, to: string, amount: number}>}} params
  */
 export function downloadSummaryCsv({ tripName, totalSpent, memberSummary, settlements }) {
   const stamp = new Date().toISOString().slice(0, 10);
   const generatedOn = formatDateTimeValue(new Date().toISOString());
 
   const memberRows = (memberSummary || []).map((m) => ([
-    m.name || 'Unknown',
+    summaryName(m),
     formatCurrency(m.paid),
     formatCurrency(m.share),
+    formatCurrency(m.sent),
+    formatCurrency(m.received),
     Number(m.balance),
     formatNetStatus(m.balance)
   ]));
@@ -189,7 +186,7 @@ export function downloadSummaryCsv({ tripName, totalSpent, memberSummary, settle
     [tripName || 'Trip group', formatCurrency(totalSpent), generatedOn],
     [],
     ['Member Summary'],
-    ['Member', 'Paid by Member', "Member's Share", 'Net Position', 'Status'],
+    ['Member', 'Expenses paid', 'Expense share', 'Settlements sent', 'Settlements received', 'Net Position', 'Status'],
     ...memberRows,
     [],
     ['Suggested Transfers'],
@@ -218,10 +215,12 @@ function buildReportHtml({ tripName, totalSpent, memberSummary, settlements, exp
 
   const summaryRows = (memberSummary || []).map((m) => `
     <tr>
-      <td>${escapeHtml(m.name)}</td>
+      <td>${escapeHtml(summaryName(m))}</td>
       <td>INR ${formatCurrency(m.paid)}</td>
       <td>INR ${formatCurrency(m.share)}</td>
-      <td>${m.balance >= 0 ? '+' : ''}INR ${formatCurrency(m.balance)}</td>
+      <td>INR ${formatCurrency(m.sent)}</td>
+      <td>INR ${formatCurrency(m.received)}</td>
+      <td>INR ${formatCurrency(m.balance)}</td>
       <td>${formatNetStatus(m.balance)}</td>
     </tr>
   `).join('');
@@ -285,6 +284,8 @@ function buildReportHtml({ tripName, totalSpent, memberSummary, settlements, exp
             <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Member</th>
             <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Paid</th>
             <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Share</th>
+            <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Sent</th>
+            <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Received</th>
             <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Net</th>
             <th style="text-align:left;padding:7px 6px;color:#6f6d67;font-size:12px;font-weight:600;">Status</th>
           </tr>
@@ -395,4 +396,7 @@ export async function exportTripReportPdf({ tripName, totalSpent, memberSummary,
   } finally {
     document.body.removeChild(container);
   }
+}
+function summaryName(member) {
+  return (member.name || 'Unknown') + (member.active === false ? ' (former)' : '');
 }

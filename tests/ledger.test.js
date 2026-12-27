@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
 import { escapeCsvValue } from '../src/lib/exports.js';
-import { addLocalExpense, addLocalTrip, loadLocalHomeData, loadLocalTripData } from '../src/lib/localStore.js';
+import { updateLocalExpense, addLocalExpense, addLocalTrip, loadLocalHomeData, loadLocalTripData } from '../src/lib/localStore.js';
 
 const members = Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: String(i) }));
 const ids = members.map(m => m.id);
@@ -62,6 +62,26 @@ test('local payments advance the ledger version and reject stale suggestions', (
     splits: [{ member_id: recipient.id, share_amount: 1 }] };
   addLocalExpense(trip.id, payment);
   assert.throws(() => addLocalExpense(trip.id, payment), /Balances changed/);
+  const transfer = loadLocalTripData(trip.id).expenses.find(e => e.is_settlement);
+  assert.throws(() => updateLocalExpense(trip.id, transfer.id, { ...payment, is_settlement: false }), /fixed/);
+  assert.throws(() => updateLocalExpense(trip.id, transfer.id, {
+    ...payment, amount: 1.01, splits: [{ member_id: recipient.id, share_amount: 1.01 }]
+  }), /outstanding/);
+  updateLocalExpense(trip.id, transfer.id, { ...payment, description: 'Corrected' });
   assert.equal(loadLocalTripData(trip.id).expenses.length, 2);
   assert.equal(loadLocalHomeData().trips[0].totalSpent, 1);
+});
+
+test('transfer paise change net independently of expense payments and shares', () => {
+  const transfer = { paid_by: '1', amount: .01, is_settlement: true, splits: [{ member_id: '0', share_amount: .01 }] };
+  const [creditor, debtor] = computeMemberSummary(members, [expense, transfer]);
+  assert.deepEqual(creditor, { ...members[0], paid: .04, share: .01, sent: 0, received: .01, balance: .02 });
+  assert.deepEqual(debtor, { ...members[1], paid: 0, share: .01, sent: .01, received: 0, balance: 0 });
+});
+
+test('keep guests, active members and historical participants including zero shares', () => {
+  const roster = [...members.map(m => ({ ...m, active: false })), { id: 'unused', active: false },
+    { id: 'guest', user_id: null }, { id: 'active', active: true }];
+  assert.deepEqual(computeMemberSummary(roster, [expense]).map(m => m.id), [...ids, 'guest', 'active']);
+  assert.deepEqual(computeMemberSummary(roster, []).map(m => m.id), ['guest', 'active']);
 });
