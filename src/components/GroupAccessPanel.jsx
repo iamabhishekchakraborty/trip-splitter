@@ -41,6 +41,7 @@ function formatDateTime(value) {
  * @param {Object} props
  * @param {Object} props.session - Supabase auth session; used only for `session.user.id` to identify "you" in the member list.
  * @param {boolean} props.isOwner - Shows the role `<select>` on each member row. Owner-only, not admin - matches the server-side rule that only an owner can change roles.
+ * @param {boolean} props.readOnly - Archived groups show the roster without management actions.
  * @param {boolean} props.isAdmin - Gates the invite-creation form, the per-member Remove button, and the whole invitations section (active invites and history).
  * @param {string} [props.tripName] - Used only to compose the WhatsApp share message text; falls back to `'our trip group'`.
  * @param {Array<{user_id: string, role: string, display_name?: string, created_at: string}>} props.memberships - Rendered with the caller's own row pinned first, then by join date.
@@ -54,6 +55,7 @@ export default function GroupAccessPanel({
   session,
   isOwner,
   isAdmin,
+  readOnly,
   tripName,
   memberships,
   invites,
@@ -85,7 +87,7 @@ export default function GroupAccessPanel({
   /** Create-invite submit: admin/owner only (a plain member's submit is ignored). Shows the busy state while `onCreateInvite` runs, passing the trimmed email (or `null` when blank) and the chosen role, then resets the form fields unless that resolves to `false` - when creation fails `App.jsx` shows the error and the typed email is kept. */
   async function handleInviteSubmit(e) {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (readOnly || !isAdmin) return;
 
     setBusyInvite(true);
     try {
@@ -226,7 +228,8 @@ export default function GroupAccessPanel({
         {sortedMembers.length ? sortedMembers.map((membership) => {
           const isCurrentUser = membership.user_id === currentUserId;
           const isLastOwner = membership.role === 'owner' && ownerCount <= 1;
-          const canRemove = isAdmin && !isCurrentUser;
+          const canRemove = !readOnly && !isCurrentUser && !isLastOwner &&
+            (isOwner || (isAdmin && membership.role === 'member'));
           const roleDropdownDisabled = isCurrentUser || isLastOwner;
 
           return (
@@ -240,7 +243,7 @@ export default function GroupAccessPanel({
                   </p>
                 </div>
                 <div className="row wrap-gap">
-                  {isOwner ? (
+                  {!readOnly && isOwner ? (
                     <select
                       value={membership.role}
                       disabled={roleDropdownDisabled}
@@ -273,7 +276,7 @@ export default function GroupAccessPanel({
       </div>
 
       {/* Create invite form */}
-      {isAdmin ? (
+      {readOnly ? null : isAdmin ? (
         <form className="stack subdued-panel" onSubmit={handleInviteSubmit}>
           <div>
             <p className="eyebrow">Create invite</p>
@@ -293,7 +296,7 @@ export default function GroupAccessPanel({
               <span>Role on join</span>
               <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
                 <option value="member">Member</option>
-                <option value="admin">Admin</option>
+                {isOwner && <option value="admin">Admin</option>}
               </select>
             </label>
           </div>
@@ -307,7 +310,7 @@ export default function GroupAccessPanel({
 
       {/* Invitations: owners/admins only. The database also refuses to return them to
           anyone else, so a plain member would only ever see an empty list here. */}
-      {isAdmin ? (
+      {!readOnly && isAdmin ? (
         <>
           {/* Active invites */}
           <div className="stack compact">

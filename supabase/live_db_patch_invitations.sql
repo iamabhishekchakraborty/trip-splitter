@@ -1,4 +1,4 @@
--- Live database patch: invitation security. Run once in the Supabase SQL Editor.
+-- Compatibility patch for the current schema. Prefer the complete schema.sql transaction.
 -- Safe to re-run. Equivalent to the matching parts of supabase/schema.sql.
 
 -- 1) Only owners/admins may read invitations. The token itself grants access to the
@@ -7,7 +7,12 @@ drop policy if exists "trip members can read invitations" on trip_invitations;
 drop policy if exists "trip admin can read invitations" on trip_invitations;
 create policy "trip admin can read invitations" on trip_invitations
   for select to authenticated
-  using (is_trip_admin(trip_id));
+  using (is_trip_admin(trip_id) and revoked_at is null and accepted_at is null and expires_at > now()
+    and (role = 'member' or (is_trip_owner(trip_id) and exists (
+      select 1 from trip_memberships issuer where issuer.trip_id = trip_invitations.trip_id
+        and issuer.user_id = trip_invitations.created_by and issuer.role = 'owner'
+    )))
+    and exists (select 1 from trips t where t.id = trip_id and t.archived_at is null));
 
 -- 2) accept_trip_invitation: never change an existing member's role. If the caller is
 --    already in the group it now refuses, and the invitation stays unused.
@@ -64,6 +69,18 @@ begin
 
   if not exists (select 1 from trip_memberships where trip_id = invite_row.trip_id and role = 'owner') then
     raise exception 'Trip unavailable';
+  end if;
+
+  -- An invitee does not have a membership yet. Lock the trip before joining.
+  perform 1 from trips where id = invite_row.trip_id and archived_at is null for update;
+  if not found then
+    raise exception 'Archived groups are read-only';
+  end if;
+  if invite_row.role = 'admin' and not exists (
+    select 1 from trip_memberships where trip_id = invite_row.trip_id
+      and user_id = invite_row.created_by and role = 'owner'
+  ) then
+    raise exception 'Ask an owner for a new admin invitation';
   end if;
 
   -- Accepting an invitation must never change an existing member's role: roles change

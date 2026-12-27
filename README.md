@@ -257,7 +257,7 @@ Use the buttons in the group header:
 
 ### Invitations
 
-1. **Create**: in Group access, enter an optional email and choose the role on join (member or admin). Only owners and admins can create invites.
+1. **Create**: in Group access, enter an optional email. Admins can invite members. Owners can also invite admins.
 2. **Share**: each active invite shows a link of the form `https://<your-app>/?invite=<token>` with two actions:
    - **Copy** copies the link.
    - **Share via WhatsApp** opens WhatsApp with a ready-to-send message via the public `wa.me` link scheme. No API key, backend call or third-party account is involved; the sender presses send in WhatsApp.
@@ -268,15 +268,15 @@ Rules:
 - Invites are single-use and expire after 7 days by default.
 - If an email was specified, only that account's email can accept it. Without an email, any signed-in user holding the link can.
 - Used or expired invites move to a collapsed **Invite history** list.
-- Only owners and admins can see invitations and their links; the database does not return them to plain members.
+- Only owners can see active admin links. An admin invitation requires its creator to still be an owner at acceptance. Ask an owner for a fresh link if needed.
 - Accepting an invitation never changes an existing member's role. If you are already in the group you are told so and the invitation stays unused; roles change only through the owner-only role control.
 - Sharing by email or SMS is manual (copy the link). There is intentionally no automated SMS or auto-sent WhatsApp feature: that needs a paid, metered messaging API and a business verification process, which is disproportionate for a peer-to-peer trip splitter.
 
 ### Archiving trips
 
-- Owners and admins can **Archive trip** (group header) once a trip is settled. This sets `trips.archived_at` and hides the group from the main list.
+- Owners can choose **Archive trip** in the group header. This sets `trips.archived_at` and hides the group from the main list.
 - Nothing is deleted. Archived groups appear under a collapsed **Show archived groups (N)** toggle on the home screen, where they can be opened or **restored**.
-- Archiving is purely a visibility flag; it does not free database space or change any data. It is available in Supabase mode only.
+- Archived trips are read-only for everyone. Members can view the ledger and export reports. Only an owner can restore the group. Pending invitations cannot be used until restore and still expire on schedule. Archiving is available in Supabase mode only.
 
 ## Roles and permissions
 
@@ -287,18 +287,20 @@ Rules:
 | Edit / delete **own** expenses | Yes | Yes | Yes |
 | Edit / delete **anyone's** expenses | No | Yes | Yes |
 | Add guest member names | No | Yes | Yes |
-| Create invitations | No | Yes | Yes |
-| See invitations and invite links | No | Yes | Yes |
-| Remove users from the group | No | Yes | Yes |
+| Invite members | No | Yes | Yes |
+| Invite admins | No | No | Yes |
+| See active invitation links | No | Member links only | Yes |
+| Remove ordinary members | No | Yes | Yes |
+| Remove admins or other owners | No | No | Yes |
 | Change user roles | No | No | Yes |
-| Archive / restore the group | No | Yes | Yes |
+| Archive / restore the group | No | No | Yes |
 
 Safeguards:
 
 - The last owner of a group can never be removed or demoted. This is enforced by the database; the UI also disables the role dropdown for a sole owner.
-- Users cannot change their own role or remove themselves from the Group access panel.
+- The app and database prevent self-removal and self-role changes.
 - Role changes and removals ask for confirmation. Promoting someone to `owner` shows a stronger warning that explains they get full owner powers and that you stay an owner too (promoting does not demote you).
-- Removing a user revokes their access to the group. Their member record (the name used in past expenses) is kept so history and balances stay intact.
+- Removing a user revokes database access immediately. While online, an open group rechecks access every 30 seconds in a visible tab, on focus, on return to the tab, after reconnecting and on errors. A change of role or archive state reloads the group. A revoked membership returns the user to the home screen with a notice. Previously downloaded or offline content cannot be recalled. Their member record (the name used in past expenses) is kept so history and balances stay intact.
 - Trips with no memberships are hidden from all app accounts.
 
 ## Auth and security model
@@ -363,10 +365,10 @@ Application RPCs and related helpers:
 | `trip_ledger(p_trip_id)` | Returns the complete, versioned group snapshot | Trip member |
 | `create_trip_with_owner(trip_name)` | Creates a trip, makes the caller `owner`, creates their member record | Signed-in user |
 | `trip_invitation_history(p_trip_id)` | Five recent used or expired invites without tokens or addresses | Owner/admin |
-| `set_trip_archived(p_trip_id, p_archived)` | Archives or restores a trip | Admin / owner |
+| `set_trip_archived(p_trip_id, p_archived)` | Archives or restores a trip | Owner |
 | `create_trip_invitation(p_trip_id, p_invited_email, p_role, p_expiry_hours)` | Creates an invite token (default 168 hours). Uses `gen_random_bytes`, so its `search_path` includes `extensions` | Admin / owner |
 | `accept_trip_invitation(p_token)` | Validates the token, adds the user to the trip and creates their member record. Refuses if the caller is already a member, leaving the invitation unused and their role unchanged | Signed-in user |
-| `remove_trip_member(p_trip_id, p_user_id)` | Removes a user's access; refuses to remove the last owner | Admin / owner |
+| `remove_trip_member(p_trip_id, p_user_id)` | Removes another user while protecting the last owner | Owner, or admin for ordinary members |
 | `update_trip_member_role(p_trip_id, p_user_id, p_role)` | Changes a role; refuses to demote the last owner | Owner |
 | `save_expense_with_splits(...)` | Creates or edits an expense and its splits in one call; validates membership and that splits sum to the amount; accepts `p_is_settlement`, `p_request_id` and `p_expected_version` | Group member (edit: creator or admin/owner) |
 | `delete_expense_with_permission(p_expense_id)` | Deletes an expense | Creator or admin / owner |
@@ -391,7 +393,7 @@ RLS is enabled on every table; all policies apply to the `authenticated` role.
 | `members` | Trip member | Owner/admin guest name and trip ID | Own name while a current member | None |
 | `expenses` and `expense_splits` | Trip member | RPC | RPC | RPC |
 | `trip_memberships` | Trip member | RPC | RPC | RPC |
-| `trip_invitations` | Owner/admin for active invites | RPC | RPC | None |
+| `trip_invitations` | Owner for active invites, admin for member links | RPC | RPC | None |
 | `user_profiles` | Self only | Auth sync / profile RPC | Profile RPC | None |
 
 Home summaries and group ledgers are read through RLS-aware SQL functions. Each group ledger is a single JSON snapshot containing its version, members, memberships, expenses and shares. This avoids the API row ceiling on nested accounting data. A failed read or an invalid ledger closes the group and displays an error. The report still loads a whole trip into memory, so staging checks should include a representative large trip.
@@ -621,12 +623,12 @@ Use at least two user accounts: `owner_user` and `member_user`.
 
 7. Role controls
    - As `owner_user`, promote `member_user` to `admin`.
-   - Confirm `admin` can create invites/remove users.
+   - Confirm admins can invite and remove ordinary members only. Check that they cannot remove owners or peer admins, issue admin invitations or archive a group.
    - Confirm only `owner` can change roles.
 
 8. Access revocation
    - Remove `member_user` from the group.
-   - Confirm `member_user` loses access after refresh/re-login.
+   - Leave the removed account on the open group. Check that returning to its tab clears the group and shows the access notice. Repeat with a visible tab and allow one 30-second check plus network time.
 
 9. Guardrail checks
    - Verify no direct unauthorized cross-group data access.
@@ -644,8 +646,8 @@ Use at least two user accounts: `owner_user` and `member_user`.
    - Open the same link again and confirm you see the "already used" message instead of an error banner.
 
 12. Archiving
-   - As owner/admin, archive the group and confirm it leaves the main list.
-   - Open `Show archived groups`, open the group, then restore it.
+   - As owner, archive the group and confirm it leaves the main list.
+   - Open `Show archived groups` in both accounts. Check that reports remain available, writing is blocked, and only the owner can restore. Restore and verify that the ledger is unchanged.
 
 13. PWA (production build only)
    - Run `npm run build && npm run preview` and confirm the service worker registers (DevTools > Application).

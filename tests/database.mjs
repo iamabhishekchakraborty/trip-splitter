@@ -21,8 +21,9 @@ function psql(args, sql = '') {
 await psql(['--single-transaction', '-f', 'supabase/schema.sql']);
 await psql(['-f', 'supabase/manual-tests/accept_trip_invitation.sql']);
 await psql(['-f', 'supabase/manual-tests/ledger.sql']);
+await psql(['-f', 'supabase/manual-tests/access.sql']);
 await psql(['-f', 'supabase/manual-tests/privacy.sql']);
-console.log('Schema, invitation, ledger and privacy checks passed.');
+console.log('Schema, invitation, ledger, access and privacy checks passed.');
 
 // Hold the trip row in a third session until both clients are queued for it.
 // The isolated fixture is committed so all three connections can see it.
@@ -69,7 +70,8 @@ await psql([], "insert into trips(id,name) values('" + trip + "','Concurrency " 
 try {
   await psql([], "insert into trip_memberships(trip_id,user_id,role) values " +
     accounts.map(id => "('" + trip + "','" + id + "','owner')").join(',') + ' on conflict do nothing;');
-  await race(accounts.map(id => "select update_trip_member_role('" + trip + "','" + id + "','member');"), /Cannot demote last owner/);
+  // Each owner demotes the other. The second caller must lose owner rights.
+  await race([...accounts].reverse().map(id => "select update_trip_member_role('" + trip + "','" + id + "','member');"), /Only owner can change roles/);
   assert.equal(await psql([], "select count(*) from trip_memberships where trip_id='" + trip + "' and role='owner';"), '1');
   console.log('Concurrent owner demotions passed.');
 } finally {

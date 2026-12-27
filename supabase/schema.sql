@@ -245,6 +245,40 @@ as $$
   );
 $$;
 
+
+-- All trip mutations serialize with archive and role changes on the trip row.
+-- Called only from trusted functions, including the direct member-write trigger.
+create or replace function lock_active_trip(p_trip_id uuid)
+returns bigint language plpgsql set search_path = public as $$
+declare
+  version bigint;
+  archived timestamptz;
+begin
+  select ledger_version, archived_at into version, archived
+  from trips where id = p_trip_id for update;
+  if not is_trip_member(p_trip_id) then
+    raise exception 'You are not part of this trip';
+  end if;
+  if archived is not null then
+    raise exception 'Archived groups are read-only';
+  end if;
+  return version;
+end;
+$$;
+revoke all on function lock_active_trip(uuid) from public, anon, authenticated;
+
+create or replace function guard_member_write()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  perform lock_active_trip(new.trip_id);
+  return new;
+end;
+$$;
+revoke all on function guard_member_write() from public, anon, authenticated;
+drop trigger if exists guard_member_write on members;
+create trigger guard_member_write before insert or update on members
+for each row when (current_user = 'authenticated') execute function guard_member_write();
+
 create or replace function ensure_trip_member_record(
   p_trip_id uuid,
   p_user_id uuid default null
@@ -279,13 +313,7 @@ begin
     raise exception 'You can only create your own member record';
   end if;
 
-  if not exists (
-    select 1 from trip_memberships tm
-    where tm.trip_id = p_trip_id and tm.user_id = effective_user_id
-  ) then
-    raise exception 'You are not part of this trip';
-  end if;
-
+  perform lock_active_trip(p_trip_id);
   effective_name := preferred_display_name(effective_user_id);
   fallback_name := left(effective_name || ' ' || substr(effective_user_id::text, 1, 6), 80);
 
@@ -414,8 +442,9 @@ begin
     raise exception 'Authentication required';
   end if;
 
-  if not is_trip_admin(p_trip_id) then
-    raise exception 'Only owner/admin can archive or restore this group';
+  perform 1 from trips where id = p_trip_id for update;
+  if not is_trip_owner(p_trip_id) then
+    raise exception 'Only owners can archive or restore this group';
   end if;
 
   update trips
@@ -453,6 +482,7 @@ begin
     raise exception 'Authentication required';
   end if;
 
+  perform lock_active_trip(p_trip_id);
   if not is_trip_admin(p_trip_id) then
     raise exception 'Only owner/admin can create invites';
   end if;
@@ -461,6 +491,10 @@ begin
     when lower(coalesce(p_role, 'member')) = 'admin' then 'admin'
     else 'member'
   end;
+
+  if normalized_role = 'admin' and not is_trip_owner(p_trip_id) then
+    raise exception 'Only owners can invite admins';
+  end if;
 
   insert into trip_invitations (trip_id, token, invited_email, role, created_by, expires_at)
   values (
@@ -532,6 +566,18 @@ begin
     raise exception 'Trip unavailable';
   end if;
 
+  -- An invitee does not have a membership yet. Lock the trip before joining.
+  perform 1 from trips where id = invite_row.trip_id and archived_at is null for update;
+  if not found then
+    raise exception 'Archived groups are read-only';
+  end if;
+  if invite_row.role = 'admin' and not exists (
+    select 1 from trip_memberships where trip_id = invite_row.trip_id
+      and user_id = invite_row.created_by and role = 'owner'
+  ) then
+    raise exception 'Ask an owner for a new admin invitation';
+  end if;
+
   -- Accepting an invitation must never change an existing member's role: roles change
   -- only through update_trip_member_role (owner only). If the caller is already in the
   -- group, refuse - the transaction rolls back, so the invitation stays unused.
@@ -576,7 +622,7 @@ begin
     raise exception 'Authentication required';
   end if;
 
-  perform 1 from trips where id = p_trip_id for update;
+  perform lock_active_trip(p_trip_id);
   if not is_trip_admin(p_trip_id) then
     raise exception 'Only owner/admin can remove users';
   end if;
@@ -587,6 +633,13 @@ begin
 
   if target_role is null then
     raise exception 'User is not part of this group';
+  end if;
+
+  if p_user_id = current_user_id then
+    raise exception 'You cannot remove yourself';
+  end if;
+  if target_role <> 'member' and not is_trip_owner(p_trip_id) then
+    raise exception 'Admins can only remove ordinary members';
   end if;
 
   if target_role = 'owner' then
@@ -626,7 +679,7 @@ begin
     raise exception 'Authentication required';
   end if;
 
-  perform 1 from trips where id = p_trip_id for update;
+  perform lock_active_trip(p_trip_id);
   if not is_trip_owner(p_trip_id) then
     raise exception 'Only owner can change roles';
   end if;
@@ -653,6 +706,10 @@ begin
     if owner_count <= 1 then
       raise exception 'Cannot demote last owner';
     end if;
+  end if;
+
+  if p_user_id = current_user_id then
+    raise exception 'You cannot change your own role';
   end if;
 
   update trip_memberships
@@ -701,10 +758,7 @@ begin
     raise exception 'Authentication required';
   end if;
 
-  select ledger_version into current_version from trips where id = p_trip_id for update;
-  if not is_trip_member(p_trip_id) then
-    raise exception 'You are not part of this trip';
-  end if;
+  current_version := lock_active_trip(p_trip_id);
 
   if p_expense_id is null and p_request_id is not null then
     select id into v_expense_id from expenses
@@ -864,10 +918,7 @@ begin
     raise exception 'Expense not found';
   end if;
 
-  perform 1 from trips where id = expense_trip_id for update;
-  if not is_trip_member(expense_trip_id) then
-    raise exception 'You are not part of this trip';
-  end if;
+  perform lock_active_trip(expense_trip_id);
 
   if expense_creator is distinct from current_user_id and not is_trip_admin(expense_trip_id) then
     raise exception 'Only creator or admin can delete this expense';
@@ -978,7 +1029,12 @@ create policy "trip members can read memberships" on trip_memberships
 -- An invitation token grants access to the group, so only owners/admins may read them.
 create policy "trip admin can read invitations" on trip_invitations
   for select to authenticated
-  using (is_trip_admin(trip_id) and revoked_at is null and accepted_at is null and expires_at > now());
+  using (is_trip_admin(trip_id) and revoked_at is null and accepted_at is null and expires_at > now()
+    and (role = 'member' or (is_trip_owner(trip_id) and exists (
+      select 1 from trip_memberships issuer where issuer.trip_id = trip_invitations.trip_id
+        and issuer.user_id = trip_invitations.created_by and issuer.role = 'owner'
+    )))
+    and exists (select 1 from trips t where t.id = trip_id and t.archived_at is null));
 
 -- Past invitations may contain account emails. Project only the history fields.
 create or replace function trip_invitation_history(p_trip_id uuid)

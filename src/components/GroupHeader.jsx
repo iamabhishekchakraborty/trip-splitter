@@ -1,6 +1,6 @@
 /**
  * Banner shown at the top of an open trip: name, caller's role, total
- * spent, the three export buttons, and (for admins/owners) archive.
+ * spent, the three export buttons, and (for owners) archive.
  * Purely presentational - every button here is a callback into
  * `App.jsx`; this component has no state of its own.
  *
@@ -21,7 +21,7 @@
  * @param {boolean} props.canExportPdf - Should already account for `pdfExporting` (`App.jsx` passes `false` while a PDF is being generated); this component also disables the button directly on `pdfExporting` as a second guard against double-clicks.
  * @param {boolean} [props.pdfExporting] - Swaps the PDF button's label to "Generating PDF..." and disables it.
  * @param {() => void} [props.onArchive]
- * @param {boolean} [props.canArchive] - Archive is Supabase-mode and admin/owner only; when `false` the whole archive button (and its wrapping div) is omitted, not just disabled.
+ * @param {boolean} [props.canArchive] - Archive is Supabase-mode and owner only; when `false` the whole archive button (and its wrapping div) is omitted, not just disabled.
  */
 export default function GroupHeader({
   tripName,
@@ -83,7 +83,7 @@ export default function GroupHeader({
               className="secondary-button"
               type="button"
               onClick={onArchive}
-              title="Hide this group from your active list once the trip is settled. You can restore it anytime."
+              title="Make this group read-only until an owner restores it."
             >
               Archive trip
             </button>

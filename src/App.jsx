@@ -276,7 +276,8 @@ export default function App() {
   const currentRole = membershipByTrip[selectedTripId] || '';
   const isAdmin = isLocalMode || currentRole === 'owner' || currentRole === 'admin';
   const isOwner = isLocalMode || currentRole === 'owner';
-  const canAddExpenses = isLocalMode || Boolean(currentRole);
+  const archived = Boolean(selectedTrip?.archived_at);
+  const canAddExpenses = !archived && (isLocalMode || Boolean(currentRole));
   const canCreateTrips = isLocalMode || Boolean(session?.user);
 
   /**
@@ -414,11 +415,18 @@ export default function App() {
         const fetchLedger = async () => (await supabase.rpc('trip_ledger', { p_trip_id: tripId }).throwOnError()).data;
         ledger = await fetchLedger();
         const role = ledger?.memberships.find(m => m.user_id === session?.user?.id)?.role;
-        if (role && !ledger.members.some(m => m.user_id === session.user.id)) {
+        if (!role) {
+          if (sequence === loadSequence.current) {
+            setInfo('You no longer have access to this group.');
+            await loadHomeData();
+          }
+          return;
+        }
+        if (!ledger.trip.archived_at && !ledger.members.some(m => m.user_id === session.user.id)) {
           await supabase.rpc('ensure_trip_member_record', { p_trip_id: tripId }).throwOnError();
           ledger = await fetchLedger();
         }
-        if (role === 'owner' || role === 'admin') {
+        if (!ledger.trip.archived_at && (role === 'owner' || role === 'admin')) {
           const [active, past] = await Promise.all([
             supabase.from('trip_invitations').select('id,token,role,invited_email,expires_at')
               .is('accepted_at', null).is('revoked_at', null)
@@ -505,6 +513,47 @@ export default function App() {
     if (isLocalMode) return;
     loadHomeData();
   }, [isLocalMode, session?.user?.id]);
+
+  // Recheck only the caller's membership and archive state. Avoid reloading
+  // an unchanged ledger, which would discard unsaved expense form values.
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (isLocalMode || !selectedTripId || !userId || loading) return;
+    const controller = new AbortController();
+    const sequence = loadSequence.current;
+    let checking = false;
+    async function checkAccess() {
+      if (document.hidden || checking || controller.signal.aborted) return;
+      checking = true;
+      const { data, error: checkError } = await supabase.from('trips')
+        .select('archived_at,trip_memberships!inner(role)')
+        .eq('id', selectedTripId)
+        .eq('trip_memberships.user_id', userId)
+        .abortSignal(controller.signal)
+        .maybeSingle();
+      checking = false;
+      // A failed connection says nothing about the user's permissions.
+      if (checkError || controller.signal.aborted || sequence !== loadSequence.current) return;
+      if (!data) {
+        setInfo('You no longer have access to this group.');
+        await loadHomeData();
+      } else if (data.trip_memberships[0]?.role !== currentRole || Boolean(data.archived_at) !== archived) {
+        await loadTripData(selectedTripId);
+      }
+    }
+    if (error) checkAccess();
+    const timer = window.setInterval(checkAccess, 30000);
+    document.addEventListener('visibilitychange', checkAccess);
+    window.addEventListener('focus', checkAccess);
+    window.addEventListener('online', checkAccess);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkAccess);
+      window.removeEventListener('focus', checkAccess);
+      window.removeEventListener('online', checkAccess);
+    };
+  }, [isLocalMode, selectedTripId, session?.user?.id, currentRole, archived, loading, error]);
 
   /*
    * Supabase mode: load the profile whenever the signed-in user changes.
@@ -684,7 +733,7 @@ export default function App() {
       });
     }
 
-    if (selectedTripId) {
+    if (selectedTripId && !archived) {
       await tryUpsertMemberNameForCurrentTrip(displayName);
     }
   }
@@ -749,7 +798,7 @@ export default function App() {
 
   /**
    * Archives or restores a trip through the `set_trip_archived` RPC
-   * (admin/owner only - enforced by the database). Does nothing in local
+   * (owner only - enforced by the database). Does nothing in local
    * mode, which has no archiving. Shows an info message and refreshes
    * the home list, which also closes the trip if it was open. It takes
    * any trip id, so it serves both the group header's Archive button and
@@ -788,7 +837,7 @@ export default function App() {
   async function handleArchiveCurrentTrip() {
     if (!selectedTripId) return;
     const confirmed = window.confirm(
-      `Archive "${selectedTrip?.name || 'this group'}"?\n\nIt will be hidden from your active groups list. You can restore it anytime from "Archived groups" on the home screen.`
+      `Archive "${selectedTrip?.name || 'this group'}"?\n\nEveryone can still view and export this group. Changes will be locked until an owner restores it.`
     );
     if (!confirmed) return;
     await handleSetTripArchived(selectedTripId, true);
@@ -1314,6 +1363,7 @@ export default function App() {
 
     await loadHomeData();
     await loadTripData(activeTripId);
+    setInfo('Member access removed.');
   }
 
   /**
@@ -1425,7 +1475,7 @@ export default function App() {
                 tripName={selectedTrip?.name || 'Trip group'}
                 totalSpent={totalSpent}
                 role={currentRole}
-                onBack={loadHomeData}
+                onBack={() => { setInfo(''); loadHomeData(); }}
                 onDownloadDetailedCsv={handleDownloadDetailedCsv}
                 onDownloadSummaryCsv={handleDownloadSummaryCsv}
                 onExportPdf={handleExportPdf}
@@ -1434,17 +1484,28 @@ export default function App() {
                 canExportPdf={(memberSummary.length > 0 || expenses.length > 0) && !pdfExporting}
                 pdfExporting={pdfExporting}
                 onArchive={handleArchiveCurrentTrip}
-                canArchive={!isLocalMode && isAdmin}
+                canArchive={!isLocalMode && isOwner && !archived}
               />
-              <section className="grid-panel main-grid">
-                <MembersPanel members={members} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin} />
-                <ExpenseForm members={members} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />
+              {archived && (
+                <div className="info-banner" role="status">
+                  This group is archived and read-only. You can still view and export reports.
+                  {isOwner && (
+                    <button className="secondary-button" type="button" onClick={() => handleSetTripArchived(selectedTripId, false)}>
+                      Restore group
+                    </button>
+                  )}
+                </div>
+              )}
+              <section className={archived ? 'stack' : 'grid-panel main-grid'}>
+                <MembersPanel members={members} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin && !archived} />
+                {!archived && <ExpenseForm members={members} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />}
               </section>
               {!isLocalMode && currentRole ? (
                 <GroupAccessPanel
                   session={session}
                   isOwner={isOwner}
                   isAdmin={isAdmin}
+                  readOnly={archived}
                   tripName={selectedTrip?.name || 'Trip group'}
                   memberships={groupMemberships}
                   invites={groupInvites}
@@ -1457,14 +1518,14 @@ export default function App() {
               <BalancesPanel
                 memberSummary={memberSummary}
                 settlements={settlements}
-                onMarkSettled={item => runWrite(() => handleMarkSettled(item))}
+                onMarkSettled={archived ? undefined : item => runWrite(() => handleMarkSettled(item))}
                 canMarkSettled={canAddExpenses && !saving}
               />
               <ExpensesList
                 expenses={expenses}
                 members={members}
                 memberMap={memberMap}
-                canManageExpense={expense => isAdmin || (canAddExpenses && expense.created_by === session?.user?.id)}
+                canManageExpense={expense => canAddExpenses && (isAdmin || expense.created_by === session?.user?.id)}
                 saving={saving}
                 onEditExpense={(id, payload) => runWrite(() => handleEditExpense(id, payload))}
                 onDeleteExpense={id => runWrite(() => handleDeleteExpense(id))}

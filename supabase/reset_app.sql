@@ -10,6 +10,8 @@
 drop trigger if exists on_auth_user_synced on auth.users;
 drop function if exists public.sync_user_profile() cascade;
 
+drop function if exists public.guard_member_write() cascade;
+drop function if exists public.lock_active_trip(uuid);
 drop function if exists public.trip_home_summaries();
 drop function if exists public.trip_invitation_history(uuid);
 drop function if exists public.trip_ledger(uuid);
