@@ -11,6 +11,7 @@ drop trigger if exists on_auth_user_synced on auth.users;
 drop function if exists public.sync_user_profile() cascade;
 
 drop function if exists public.trip_home_summaries();
+drop function if exists public.trip_invitation_history(uuid);
 drop function if exists public.trip_ledger(uuid);
 drop function if exists public.save_expense_with_splits(uuid, text, numeric, uuid, text, date, jsonb, uuid, boolean, uuid, bigint);
 

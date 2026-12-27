@@ -111,7 +111,6 @@ from pg_proc
 where pronamespace = 'public'::regnamespace
   and proname in (
     'create_trip_with_owner',
-    'claim_unowned_trip',
     'accept_trip_invitation',
     'create_trip_invitation',
     'ensure_trip_member_record',

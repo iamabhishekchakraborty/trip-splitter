@@ -105,7 +105,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
     setFormError('');
 
     if (!canAddExpenses) {
-      setFormError('Join or claim this group before adding expenses.');
+      setFormError('Join this group before adding expenses.');
       return;
     }
 

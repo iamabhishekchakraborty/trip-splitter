@@ -143,12 +143,7 @@ insert into user_profiles (user_id, email, display_name, created_at, updated_at)
 select
   id,
   lower(email),
-  coalesce(
-    nullif(trim(raw_user_meta_data->>'full_name'), ''),
-    nullif(trim(raw_user_meta_data->>'name'), ''),
-    nullif(split_part(lower(email), '@', 1), ''),
-    'User'
-  ),
+  'Member ' || left(id::text, 6),
   created_at,
   now()
 from auth.users
@@ -173,12 +168,7 @@ begin
   values (
     new.id,
     lower(new.email),
-    coalesce(
-      nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
-      nullif(trim(new.raw_user_meta_data->>'name'), ''),
-      nullif(split_part(lower(new.email), '@', 1), ''),
-      'User'
-    ),
+    'Member ' || left(new.id::text, 6),
     coalesce(new.created_at, now()),
     now()
   )
@@ -242,36 +232,6 @@ as $$
   );
 $$;
 
-create or replace function is_trip_unowned(target_trip_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select not exists (
-    select 1 from trip_memberships tm
-    where tm.trip_id = target_trip_id
-  );
-$$;
-
-create or replace function can_view_user_profile(target_user_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select target_user_id = auth.uid()
-    or exists (
-      select 1
-      from trip_memberships mine
-      join trip_memberships theirs on mine.trip_id = theirs.trip_id
-      where mine.user_id = auth.uid()
-        and theirs.user_id = target_user_id
-    );
-$$;
-
 create or replace function preferred_display_name(target_user_id uuid)
 returns text
 language sql
@@ -281,10 +241,7 @@ set search_path = public, auth
 as $$
   select coalesce(
     (select nullif(trim(up.display_name), '') from user_profiles up where up.user_id = target_user_id),
-    (select nullif(trim(au.raw_user_meta_data->>'full_name'), '') from auth.users au where au.id = target_user_id),
-    (select nullif(trim(au.raw_user_meta_data->>'name'), '') from auth.users au where au.id = target_user_id),
-    (select nullif(split_part(lower(au.email), '@', 1), '') from auth.users au where au.id = target_user_id),
-    'User'
+    'Member ' || left(target_user_id::text, 6)
   );
 $$;
 
@@ -312,7 +269,7 @@ begin
   -- Security: this function runs as its owner (security definer), so it must not
   -- trust its arguments. A caller may only create a member record for themselves,
   -- and only for a trip they already belong to. create_trip_with_owner,
-  -- claim_unowned_trip and accept_trip_invitation all insert the trip_memberships
+  -- and accept_trip_invitation both insert the trip_memberships
   -- row before calling this, so they satisfy both checks.
   if auth.uid() is null then
     raise exception 'Authentication required';
@@ -436,39 +393,7 @@ begin
 end;
 $$;
 
-create or replace function claim_unowned_trip(p_trip_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  current_user_id uuid;
-begin
-  current_user_id := auth.uid();
-
-  if current_user_id is null then
-    raise exception 'Authentication required';
-  end if;
-
-  perform 1 from trips where id = p_trip_id for update;
-  if not found then
-    raise exception 'Trip not found';
-  end if;
-
-  if exists (
-    select 1 from trip_memberships tm where tm.trip_id = p_trip_id
-  ) then
-    raise exception 'Trip already has members';
-  end if;
-
-  insert into trip_memberships (trip_id, user_id, role, invited_by)
-  values (p_trip_id, current_user_id, 'owner', current_user_id)
-  on conflict (trip_id, user_id) do nothing;
-
-  perform ensure_trip_member_record(p_trip_id, current_user_id);
-end;
-$$;
+drop function if exists claim_unowned_trip(uuid);
 
 create or replace function set_trip_archived(
   p_trip_id uuid,
@@ -601,6 +526,10 @@ begin
   if invite_row.invited_email is not null
      and lower(invite_row.invited_email) <> lower(current_email) then
     raise exception 'Invitation is tied to a different email';
+  end if;
+
+  if not exists (select 1 from trip_memberships where trip_id = invite_row.trip_id and role = 'owner') then
+    raise exception 'Trip unavailable';
   end if;
 
   -- Accepting an invitation must never change an existing member's role: roles change
@@ -992,6 +921,7 @@ drop policy if exists "trip members can read invitations" on trip_invitations;
 drop policy if exists "trip admin can read invitations" on trip_invitations;
 drop policy if exists "trip admin can create invitations" on trip_invitations;
 drop policy if exists "trip admin can update invitations" on trip_invitations;
+drop policy if exists "users can read own profile" on user_profiles;
 drop policy if exists "users can read own and group profiles" on user_profiles;
 drop policy if exists "users can insert own profile" on user_profiles;
 drop policy if exists "users can update own profile" on user_profiles;
@@ -999,7 +929,7 @@ drop policy if exists "users can update own profile" on user_profiles;
 -- trips
 create policy "trip members can read trips" on trips
   for select to authenticated
-  using (is_trip_member(id) or is_trip_unowned(id));
+  using (is_trip_member(id));
 
 create policy "authenticated cannot direct insert trips" on trips
   for insert to authenticated
@@ -1008,7 +938,7 @@ create policy "authenticated cannot direct insert trips" on trips
 -- members
 create policy "trip members can read members" on members
   for select to authenticated
-  using (is_trip_member(trip_id) or is_trip_unowned(trip_id));
+  using (is_trip_member(trip_id));
 
 create policy "trip members can add members" on members
   for insert to authenticated
@@ -1026,7 +956,7 @@ create policy "members can update own name" on members
 -- expenses
 create policy "trip members can read expenses" on expenses
   for select to authenticated
-  using (is_trip_member(trip_id) or is_trip_unowned(trip_id));
+  using (is_trip_member(trip_id));
 
 -- expense_splits
 create policy "trip members can read splits" on expense_splits
@@ -1035,7 +965,7 @@ create policy "trip members can read splits" on expense_splits
     exists (
       select 1 from expenses e
       where e.id = expense_splits.expense_id
-        and (is_trip_member(e.trip_id) or is_trip_unowned(e.trip_id))
+        and is_trip_member(e.trip_id)
     )
   );
 
@@ -1048,12 +978,26 @@ create policy "trip members can read memberships" on trip_memberships
 -- An invitation token grants access to the group, so only owners/admins may read them.
 create policy "trip admin can read invitations" on trip_invitations
   for select to authenticated
-  using (is_trip_admin(trip_id));
+  using (is_trip_admin(trip_id) and revoked_at is null and accepted_at is null and expires_at > now());
+
+-- Past invitations may contain account emails. Project only the history fields.
+create or replace function trip_invitation_history(p_trip_id uuid)
+returns table(id uuid, role text, expires_at timestamptz, accepted_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select i.id, i.role, i.expires_at, i.accepted_at
+  from trip_invitations i
+  where i.trip_id = p_trip_id and is_trip_admin(p_trip_id)
+    and i.revoked_at is null and (i.accepted_at is not null or i.expires_at <= now())
+  order by i.created_at desc, i.id
+  limit 5;
+$$;
 
 -- user_profiles
-create policy "users can read own and group profiles" on user_profiles
+drop function if exists is_trip_unowned(uuid);
+drop function if exists can_view_user_profile(uuid);
+create policy "users can read own profile" on user_profiles
   for select to authenticated
-  using (can_view_user_profile(user_id));
+  using (user_id = auth.uid());
 
 create policy "users can insert own profile" on user_profiles
   for insert to authenticated
@@ -1081,8 +1025,8 @@ create or replace function trip_ledger(p_trip_id uuid) returns jsonb
 language sql stable security invoker set search_path = public as $$
   select jsonb_build_object('trip', to_jsonb(t),
     'members', (select coalesce(jsonb_agg(m order by m.created_at, m.id), '[]') from members m where m.trip_id = t.id),
-    'memberships', (select coalesce(jsonb_agg(to_jsonb(tm) || jsonb_build_object('email', p.email, 'display_name', p.display_name) order by tm.created_at, tm.id), '[]')
-      from trip_memberships tm left join user_profiles p on p.user_id = tm.user_id where tm.trip_id = t.id),
+    'memberships', (select coalesce(jsonb_agg(to_jsonb(tm) || jsonb_build_object('display_name', m.name) order by tm.created_at, tm.id), '[]')
+      from trip_memberships tm left join members m on m.trip_id = tm.trip_id and m.user_id = tm.user_id where tm.trip_id = t.id),
     'expenses', (select coalesce(jsonb_agg((to_jsonb(e) - 'request_id') || jsonb_build_object('splits',
       (select coalesce(jsonb_agg(jsonb_build_object('member_id', s.member_id, 'share_amount', s.share_amount) order by s.created_at, s.id), '[]')
        from expense_splits s where s.expense_id = e.id)) order by e.expense_date desc, e.created_at desc, e.id), '[]')
@@ -1101,9 +1045,9 @@ begin
   for app_function in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = any(array[
       'sync_user_profile', 'preferred_display_name', 'trip_home_summaries', 'trip_ledger', 'is_trip_member',
-      'is_trip_admin', 'is_trip_owner', 'is_trip_unowned', 'can_view_user_profile', 'ensure_trip_member_record',
-      'update_my_display_name', 'create_trip_with_owner', 'claim_unowned_trip', 'set_trip_archived',
-      'create_trip_invitation', 'accept_trip_invitation', 'remove_trip_member', 'update_trip_member_role',
+      'is_trip_admin', 'is_trip_owner', 'ensure_trip_member_record',
+      'update_my_display_name', 'create_trip_with_owner', 'set_trip_archived',
+      'create_trip_invitation', 'trip_invitation_history', 'accept_trip_invitation', 'remove_trip_member', 'update_trip_member_role',
       'save_expense_with_splits', 'delete_expense_with_permission'])
   loop
     execute format('revoke all on function %s from public, anon, authenticated', app_function);

@@ -11,7 +11,7 @@
  * @param {Object} props
  * @param {string} props.tripName
  * @param {number} props.totalSpent - Pre-computed, pre-filtered total; rendered with `.toFixed(2)`.
- * @param {string} [props.role] - Caller's role in this trip; falls back to the literal text `'member'` if falsy (e.g. an unclaimed/local-mode trip with no role concept).
+ * @param {string} [props.role] - Caller's role in this trip; falls back to the literal text `'member'` if falsy (e.g. a local-mode trip with no role concept).
  * @param {() => void} props.onBack - Despite the “← All groups” label, this re-runs `App.jsx`'s `loadHomeData` rather than just switching views - leaving a trip always re-fetches the home list.
  * @param {() => void} props.onDownloadDetailedCsv
  * @param {() => void} props.onDownloadSummaryCsv

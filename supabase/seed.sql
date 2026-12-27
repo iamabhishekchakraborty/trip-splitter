@@ -2,10 +2,8 @@
 -- Run this file after schema.sql to populate the database with sample data for development
 -- For production deployments, do NOT run this file
 --
--- Note:
--- Trips inserted by this file are intentionally unowned. After signing in,
--- open the app and click "Claim ownership" on a trip tile to take owner role.
--- Once claimed, access to that trip is restricted to its trip_memberships users.
+-- These private fixtures have no memberships. Only database operators can inspect them.
+-- For interactive development, create groups through the app instead.
 
 insert into trips(id, name)
 values

@@ -61,24 +61,6 @@ import {
 } from './lib/localStore';
 
 /**
- * Last-resort display name: the part of `email` before the `@`, or
- * `'User'` if there is no email (or nothing before the `@`). Used when
- * no profile `display_name` is available - for example the profile
- * could not be loaded, or the database predates the `display_name`
- * column. This is a simplified client-side version of the server's
- * `preferred_display_name`, which also considers the auth metadata
- * name before falling back to the email.
- *
- * @param {string} [email]
- * @returns {string}
- */
-function fallbackDisplayName(email) {
-  if (!email) return 'User';
-  const [name] = email.split('@');
-  return name || 'User';
-}
-
-/**
  * Detects the "column user_profiles.display_name does not exist" error,
  * which means the database schema is older than this code.
  *
@@ -231,7 +213,7 @@ export default function App() {
    * - selectedTrip / members / expenses: the open trip's data. Each
    *   expense has its `splits` attached.
    * - groupMemberships: who can sign in to the open trip, enriched with
-   *   profile name and email.
+   *   the trip-specific participant name.
    * - groupInvites / groupPastInvites: active vs used-or-expired
    *   invitations, loaded by two separate queries.
    * - membershipByTrip: { tripId: role } for the signed-in user across
@@ -257,7 +239,7 @@ export default function App() {
    * - session: the Supabase auth session, or null when signed out. Always
    *   null in local mode.
    * - currentProfile: the signed-in user's profile ({ user_id, email,
-   *   display_name }), or null. A fallback built from the email is used
+   *   display_name }), or null. A neutral fallback is used
    *   when the real profile cannot be loaded.
    * - loading: true while home or trip data is being fetched (starts
    *   true). While it is true the page shows "Loading trip data..."
@@ -279,8 +261,7 @@ export default function App() {
   /*
    * Mode and permission flags, derived on every render.
    * currentRole is the signed-in user's role in the open trip, or ''
-   * when they are not a member (for example while viewing an unclaimed
-   * legacy trip). In local mode there are no accounts or roles, so every
+   * when no trip is open. In local mode there are no accounts or roles, so every
    * capability flag is true.
    * - isAdmin: owner or admin. isOwner: owner only.
    * - canAddExpenses: any member, whatever their role.
@@ -348,8 +329,8 @@ export default function App() {
    * Reads `user_profiles`; if the database predates the `display_name`
    * column it retries without it. The resulting `display_name` is always
    * filled: when it is empty, or no profile row exists, it falls back to
-   * the part of the email before the `@`. A schema-cache error becomes a
-   * soft info message and the email-based fallback profile is used; any
+   * a neutral member label. A schema-cache error becomes a
+   * soft info message and a neutral fallback profile is used; any
    * other error becomes an error banner and leaves the current profile
    * unchanged.
    *
@@ -362,6 +343,7 @@ export default function App() {
       return;
     }
 
+    const defaultName = 'Member ' + activeSession.user.id.slice(0, 6);
     let profile = null;
     let profileError = null;
 
@@ -390,10 +372,10 @@ export default function App() {
         setCurrentProfile({
           user_id: activeSession.user.id,
           email: activeSession.user.email || '',
-          display_name: fallbackDisplayName(activeSession.user.email || '')
+          display_name: defaultName
         });
         setInfo(
-          "Profile details are temporarily using email fallback because Supabase schema cache is still refreshing."
+          "Using a temporary display name while profile details load."
         );
         return;
       }
@@ -406,14 +388,14 @@ export default function App() {
       setCurrentProfile({
         user_id: activeSession.user.id,
         email: activeSession.user.email || '',
-        display_name: fallbackDisplayName(activeSession.user.email || '')
+        display_name: defaultName
       });
       return;
     }
 
     setCurrentProfile({
       ...profile,
-      display_name: profile.display_name || fallbackDisplayName(profile.email || activeSession.user.email || '')
+      display_name: profile.display_name || defaultName
     });
   }
 
@@ -437,12 +419,11 @@ export default function App() {
           ledger = await fetchLedger();
         }
         if (role === 'owner' || role === 'admin') {
-          const invites = () => supabase.from('trip_invitations').select('*').eq('trip_id', tripId)
-            .is('revoked_at', null).order('created_at', { ascending: false });
-          const now = new Date().toISOString();
           const [active, past] = await Promise.all([
-            invites().is('accepted_at', null).gt('expires_at', now).throwOnError(),
-            invites().or('accepted_at.not.is.null,expires_at.lte.' + now).limit(5).throwOnError()
+            supabase.from('trip_invitations').select('id,token,role,invited_email,expires_at')
+              .is('accepted_at', null).is('revoked_at', null)
+              .eq('trip_id', tripId).order('created_at', { ascending: false }).throwOnError(),
+            supabase.rpc('trip_invitation_history', { p_trip_id: tripId }).throwOnError()
           ]);
           activeInvites = active.data;
           pastInvites = past.data;
@@ -764,37 +745,6 @@ export default function App() {
     // Set after the reloads: loadTripData clears the banners when it starts.
     setInfo('Group created. You are the owner.');
     return true;
-  }
-
-  /**
-   * Claims an unclaimed (legacy) trip for the signed-in user through the
-   * `claim_unowned_trip` RPC, which makes them the owner. Does nothing in
-   * local mode and needs a sign-in. On success it shows an info message
-   * and refreshes the home list; the trip is not opened.
-   *
-   * @param {string} tripId
-   * @returns {Promise<void>}
-   */
-  async function handleClaimTrip(tripId) {
-    if (isLocalMode) return;
-    if (!session?.user) {
-      setError('Sign in before claiming a group.');
-      return;
-    }
-
-    setError('');
-    setInfo('');
-    const { error: claimError } = await supabase.rpc('claim_unowned_trip', {
-      p_trip_id: tripId
-    });
-
-    if (claimError) {
-      setError(getFriendlyErrorMessage(claimError));
-      return;
-    }
-
-    setInfo('Group claimed successfully.');
-    await loadHomeData();
   }
 
   /**
@@ -1443,9 +1393,7 @@ export default function App() {
    * authentication...", then the info and error banners; and finally the
    * content.
    * While `loading` is true the content is a loading card. Otherwise:
-   * - Group view (a trip is open): group header; an "unclaimed" notice
-   *   when the trip has no owner (Supabase mode, user has no role);
-   *   members and the add-expense form; the access panel (Supabase mode,
+   * - Group view (a trip is open): group header; members and the add-expense form; the access panel (Supabase mode,
    *   user is a member); balances; expense history.
    * - Home view: the invitation box (Supabase mode) and the trip list.
    */
@@ -1488,11 +1436,6 @@ export default function App() {
                 onArchive={handleArchiveCurrentTrip}
                 canArchive={!isLocalMode && isAdmin}
               />
-              {!isLocalMode && !currentRole ? (
-                <div className="info-banner">
-                  This trip is unclaimed. Go back to groups and click <strong>Claim ownership</strong> to manage access.
-                </div>
-              ) : null}
               <section className="grid-panel main-grid">
                 <MembersPanel members={members} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin} />
                 <ExpenseForm members={members} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />
@@ -1536,7 +1479,6 @@ export default function App() {
                 trips={trips}
                 onAddTrip={name => runWrite(() => handleAddTrip(name))}
                 onOpenTrip={loadTripData}
-                onClaimTrip={handleClaimTrip}
                 onRestoreTrip={isLocalMode ? null : (tripId) => handleSetTripArchived(tripId, false)}
                 canCreateTrips={canCreateTrips}
               />

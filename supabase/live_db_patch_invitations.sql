@@ -62,6 +62,10 @@ begin
     raise exception 'Invitation is tied to a different email';
   end if;
 
+  if not exists (select 1 from trip_memberships where trip_id = invite_row.trip_id and role = 'owner') then
+    raise exception 'Trip unavailable';
+  end if;
+
   -- Accepting an invitation must never change an existing member's role: roles change
   -- only through update_trip_member_role (owner only). If the caller is already in the
   -- group, refuse - the transaction rolls back, so the invitation stays unused.

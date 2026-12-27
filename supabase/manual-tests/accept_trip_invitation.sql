@@ -156,6 +156,11 @@ begin
   insert into public.trip_memberships (trip_id, user_id, role)
   values (existing_member_trip, existing_member_user, 'member');
 
+  insert into public.trip_memberships (trip_id, user_id, role)
+  select id, gen_random_uuid(), 'owner' from unnest(array[
+    success_trip, wrong_email_trip, existing_member_trip, expired_trip, revoked_trip
+  ]) as fixture(id);
+
   perform set_config('request.jwt.claim.sub', success_user::text, true);
   returned_trip := public.accept_trip_invitation(success_token);
   if returned_trip is distinct from success_trip then

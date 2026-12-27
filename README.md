@@ -19,7 +19,7 @@ Trip Splitter is a React + Supabase web app for splitting shared trip expenses. 
 - [Release workflow](#release-workflow)
 - [SQL utilities](#sql-utilities)
 - [Troubleshooting](#troubleshooting)
-- [Known limitations and ideas](#known-limitations-and-ideas)
+- [Current limitations](#current-limitations)
 - [Developer notes](#developer-notes)
 
 ## Features
@@ -32,14 +32,14 @@ Trip Splitter is a React + Supabase web app for splitting shared trip expenses. 
 - Roles (`owner`, `admin`, `member`) with role management and user removal
 - Single-use, expiring invitation links, shareable by copy or WhatsApp, with an optional email restriction
 - Archive finished trips and restore them later
-- Legacy/unowned trips can be claimed once by a signed-in user
+- Private groups with membership checks on both summaries and detailed ledgers
 
 **Expenses**
 
 - Equal or manual (custom) splits, with per-expense participant selection
 - Backdated expense dates plus logged/updated timestamps for an audit trail
 - Edit and delete, restricted to the expense creator or a group admin/owner
-- A member record is created automatically for every user who creates, claims or joins a group, so the expense form works immediately; display names are editable
+- A member record is created automatically for every user who creates or joins a group, so the expense form works immediately; display names are editable
 
 **Settling up**
 
@@ -115,7 +115,7 @@ Design principles:
 | `App.jsx` | Top-level state; `loadHomeData` / `loadTripData`; every write handler (expenses, settlements, invites, roles, archive, exports) |
 | `components/AuthPanel.jsx` | Magic-link sign-in form; signed-in account chip with sign-out and editable display name |
 | `components/Header.jsx` | Page banner, shows demo/live mode and hosts the account slot |
-| `components/HomeView.jsx` | Create group, list active groups, collapsed archived groups with restore, claim ownership |
+| `components/HomeView.jsx` | Create group, list active groups, collapsed archived groups with restore |
 | `components/GroupHeader.jsx` | Group title, your role, total spent, export buttons, archive, back to groups |
 | `components/MembersPanel.jsx` | Member names used in expenses; add guest names |
 | `components/ExpenseForm.jsx` | Add an expense (equal or manual split) |
@@ -226,7 +226,7 @@ In the Supabase dashboard, go to Authentication:
 ### Groups and members
 
 - Sign in with your email (Supabase mode), then create a group. The creator becomes the group `owner` and gets a member record automatically.
-- **Members** are the names that appear in expense splits. Every user who creates, claims or joins a group gets one automatically (named after their display name). Owners and admins can also add *guest* names for people who don't have accounts.
+- **Members** are the names that appear in expense splits. Every user who creates or joins a group gets one automatically (named after their display name). Owners and admins can also add *guest* names for people who don't have accounts.
 - Set your display name from the account panel in the header. It is stored on your profile and applied to your member name in the current group where possible.
 
 ### Expenses
@@ -299,7 +299,7 @@ Safeguards:
 - Users cannot change their own role or remove themselves from the Group access panel.
 - Role changes and removals ask for confirmation. Promoting someone to `owner` shows a stronger warning that explains they get full owner powers and that you stay an owner too (promoting does not demote you).
 - Removing a user revokes their access to the group. Their member record (the name used in past expenses) is kept so history and balances stay intact.
-- Anyone signed in can claim a legacy "unowned" group once; after that, only group users have access.
+- Trips with no memberships are hidden from all app accounts.
 
 ## Auth and security model
 
@@ -318,7 +318,7 @@ Safeguards:
   - `admin`
   - `member`
 - Access to trips, members, expenses, and splits is restricted by RLS to group users.
-- When a user creates/claims/joins a trip, a matching row is auto-created in `members` for easier expense entry.
+- When a user creates or joins a trip, a matching row is auto-created in `members` for easier expense entry.
 
 ### Invitations
 
@@ -328,12 +328,12 @@ Safeguards:
 - Tokens are single-use and expire (7 days by default). Expiry, reuse, revocation and the email restriction are all checked server-side in `accept_trip_invitation`.
 - A token grants access to the group, so only owners/admins can read invitations at all, and accepting one never alters an existing member's role.
 
-### Legacy/unowned trips
+### Privacy and legacy trips
 
-- Trips inserted before memberships exist (or from `seed.sql`) are "unowned".
-- Any authenticated user can claim ownership once.
-- Anyone signed in can read an unowned trip, but merely viewing it does not add you as a member; claiming it does (it makes you the owner and creates your member record).
-- After claim, only group members retain access.
+- Account profiles are private to the signed-in user. Group Access uses the participant name recorded in that trip. New profiles start with a neutral member label. Users can change it in the account panel. Existing names are preserved, including names previously derived from email addresses.
+- Only owners and admins can see the recipient and token of an active invitation. The history function omits both fields. Past addresses are retained in the database.
+- Before upgrading, run supabase/ledger_audit.sql as a database operator. Review groups with zero memberships and verify rightful ownership separately. The app hides their ledgers and offers no ownership claim. Invitations require an existing owner. Restore verified memberships through a controlled database operation and review outstanding invitations before restoring access.
+- Deploy the reviewed schema transaction before the matching frontend. The new UI requires the invitation history function. Apply both before testing with friends.
 
 ## Database reference
 
@@ -349,7 +349,7 @@ All objects live in the `public` schema and are created by `supabase/schema.sql`
 | `expense_splits` | Each member's share of an expense | `expense_id`, `member_id`, `share_amount` (>= 0); unique per expense + member |
 | `trip_memberships` | Which authenticated users belong to which trip, and their role | `trip_id`, `user_id`, `role` (`owner`/`admin`/`member`), `invited_by`; unique per trip + user |
 | `trip_invitations` | Invite tokens | `trip_id`, `token` (unique), `invited_email`, `role` (`admin`/`member`), `expires_at`, `accepted_at`/`accepted_by`, `revoked_at` |
-| `user_profiles` | Safe mirror of `auth.users` for showing names/emails to group users | `user_id`, `email`, `display_name` |
+| `user_profiles` | Private account profile | `user_id`, `email`, `display_name` |
 
 `members` (names in expenses) and `trip_memberships` (who can log in and see the group) are deliberately separate: a guest can appear in expenses without an account, and removing a user from a group does not erase their name from past expenses.
 
@@ -360,9 +360,9 @@ Application RPCs and related helpers:
 | Function | What it does | Who can call it |
 | --- | --- | --- |
 | `trip_home_summaries()` | Returns visible trips, roles, counts and spending totals | Signed-in user |
-| `trip_ledger(p_trip_id)` | Returns the complete, versioned group snapshot | Trip member or signed-in viewer of an unowned trip |
+| `trip_ledger(p_trip_id)` | Returns the complete, versioned group snapshot | Trip member |
 | `create_trip_with_owner(trip_name)` | Creates a trip, makes the caller `owner`, creates their member record | Signed-in user |
-| `claim_unowned_trip(p_trip_id)` | Claims a legacy trip that has no members yet | Signed-in user, once |
+| `trip_invitation_history(p_trip_id)` | Five recent used or expired invites without tokens or addresses | Owner/admin |
 | `set_trip_archived(p_trip_id, p_archived)` | Archives or restores a trip | Admin / owner |
 | `create_trip_invitation(p_trip_id, p_invited_email, p_role, p_expiry_hours)` | Creates an invite token (default 168 hours). Uses `gen_random_bytes`, so its `search_path` includes `extensions` | Admin / owner |
 | `accept_trip_invitation(p_token)` | Validates the token, adds the user to the trip and creates their member record. Refuses if the caller is already a member, leaving the invitation unused and their role unchanged | Signed-in user |
@@ -376,7 +376,7 @@ Application RPCs and related helpers:
 
 Internal helpers and triggers:
 
-- `is_trip_member`, `is_trip_admin`, `is_trip_owner`, `is_trip_unowned`, `can_view_user_profile`: `SECURITY DEFINER` helpers used by RLS policies. They avoid the recursive-policy `stack depth limit exceeded` error.
+- `is_trip_member`, `is_trip_admin`, `is_trip_owner`: `SECURITY DEFINER` helpers used by RLS policies. They avoid the recursive-policy `stack depth limit exceeded` error.
 - `sync_user_profile` + trigger `on_auth_user_synced` on `auth.users`: keeps `user_profiles` in sync with signed-up users.
 
 > **Changing a function's parameters?** In Postgres, `create or replace function` with a different argument list creates an *overload*; it does not replace the old function. Add a `drop function if exists <old signature>` first (see how `save_expense_with_splits` is handled in `schema.sql`) and add the new signature to `reset_app.sql`.
@@ -387,12 +387,12 @@ RLS is enabled on every table; all policies apply to the `authenticated` role.
 
 | Table | Select | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
-| `trips` | Member, or trip is unowned | Blocked (use `create_trip_with_owner`) | None (use `set_trip_archived`) | None |
-| `members` | Trip member or unowned trip | Owner/admin guest name and trip ID | Own name while a current member | None |
-| `expenses` and `expense_splits` | Trip member or unowned trip | RPC | RPC | RPC |
+| `trips` | Trip member | Blocked (use `create_trip_with_owner`) | None (use `set_trip_archived`) | None |
+| `members` | Trip member | Owner/admin guest name and trip ID | Own name while a current member | None |
+| `expenses` and `expense_splits` | Trip member | RPC | RPC | RPC |
 | `trip_memberships` | Trip member | RPC | RPC | RPC |
-| `trip_invitations` | Owner/admin | RPC | RPC | None |
-| `user_profiles` | Self or shared group | Auth sync / profile RPC | Profile RPC | None |
+| `trip_invitations` | Owner/admin for active invites | RPC | RPC | None |
+| `user_profiles` | Self only | Auth sync / profile RPC | Profile RPC | None |
 
 Home summaries and group ledgers are read through RLS-aware SQL functions. Each group ledger is a single JSON snapshot containing its version, members, memberships, expenses and shares. This avoids the API row ceiling on nested accounting data. A failed read or an invalid ledger closes the group and displays an error. The report still loads a whole trip into memory, so staging checks should include a representative large trip.
 
@@ -417,7 +417,7 @@ What works offline today:
 
 - The app shell loads without a network connection.
 - Trip data is fetched live from Supabase and is **not** cached, so after a reload with no connection you see the app but not your trips.
-- Writes (adding an expense, settling, and so on) require a connection. An offline write queue is a possible future enhancement (see [Known limitations and ideas](#known-limitations-and-ideas)).
+- Writes (adding an expense, settling, and so on) require a connection.
 
 Maintenance notes:
 
@@ -444,7 +444,7 @@ For end users, deploy both:
 - Ensure Supabase Auth allows email sign-in.
 - Never expose service role keys in frontend code.
 - **Keep Vite on 7.x.** `@vitejs/plugin-react` 4.x declares peer support up to Vite 7. Installing Vite 8 makes `npm install` fail on Vercel with an `ERESOLVE` error. Upgrade Vite and the React plugin together, in a separate change.
-- `npm audit` currently reports `esbuild` advisories that are only fixable by moving to Vite 8. They affect the dev server/build tooling, not the code shipped to browsers; revisit them when upgrading Vite.
+- Run `npm audit` against the lockfile at each release.
 - A free-tier Supabase project can be paused after a period of inactivity. If the app suddenly fails with network errors, check the project status in the dashboard and restore it.
 
 ## Free tier operations and guardrails
@@ -561,7 +561,7 @@ A browser at localhost can still write to the hosted project selected by Vite. U
 
    The CLI can report an unlinked project during a successful local run. The Windows analytics warning does not affect these checks. Keep Docker daemon settings as installed. The CLI prints development credentials and reports network-accessible bindings, so use the default stack on a trusted development network and share only the test summary.
 
-   The runner connects exclusively to PostgreSQL at `127.0.0.1:54322`. It installs the schema transactionally, exercises both invitation definitions, checks access and ledger integrity with over 1,000 split rows, and races two claimants and two owners on separate connections. It cleans up its generated race fixture. The schema file remains the release artifact for this repository. A fresh local stack needs the schema application performed by the test runner. The local stack starts without seed data. If sample groups are wanted, run `psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/seed.sql` after the check.
+   The runner connects exclusively to PostgreSQL at `127.0.0.1:54322`. It installs the schema transactionally, exercises both invitation definitions, checks access and ledger integrity with over 1,000 split rows, checks trip and profile privacy, and races two owner demotions on separate connections. It cleans up its generated race fixture. The schema file remains the release artifact for this repository. A fresh local stack needs the schema application performed by the test runner. The local stack starts without seed data. If sample groups are wanted, run `psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/seed.sql` after the check.
 
 4. In the same PowerShell window, set session-only Vite overrides. Copy the local public anon/publishable key from `supabase status`. Keep the existing hosted .env file available for its original environment. Start a fresh Vite process.
 
@@ -630,7 +630,7 @@ Use at least two user accounts: `owner_user` and `member_user`.
 
 9. Guardrail checks
    - Verify no direct unauthorized cross-group data access.
-   - Verify unclaimed seed group behavior and ownership claim flow.
+   - Verify that seed groups are absent from the home screen and their ledgers are inaccessible.
    - Verify local mode still works when Supabase env vars are absent.
 
 10. Settling up
@@ -718,7 +718,7 @@ These helper SQL files are included in `supabase/`:
      1. `schema.sql`
      2. optional `seed.sql`
 3. `seed.sql`
-   - Optional demo trips and members for development. Seeded trips are "unowned" until a signed-in user claims them.
+   - Optional private database fixtures for isolation checks. Create a group through the app for interactive testing.
    - Never run it against a production project.
 
 ## Troubleshooting
@@ -878,13 +878,7 @@ Invite tokens are single-use. If you already joined, open the group from your li
 
 `@vitejs/plugin-react` 4.x does not support Vite 8 yet. Keep `vite` on `^7` in `package.json` and commit the matching `package-lock.json`.
 
-## Known limitations and ideas
-
-### Queued project work
-
-- [ ] **Repeatable backup restore and schema upgrade rehearsal.** The production `public` archive passed a readability check and contains data entries for all seven application tables. The rehearsal stack was stopped before any production data was loaded. Resume by preparing an isolated PostgreSQL 17 environment with the required Supabase roles and Auth dependencies. Keep the archive outside Git. Complete when a documented procedure restores the archive, applies the candidate schema, and compares row counts, ledger totals, and audit findings before and after the upgrade. Supabase Auth account recovery is outside the scope of this archive.
-
-Known limitations:
+## Current limitations
 
 - **Single currency display.** Amounts are shown as `INR`; there is no multi-currency support.
 - **Trip names are globally unique.** The `trips.name` column is unique across all users, so two different people cannot both create a group called "Goa2026".
@@ -893,14 +887,6 @@ Known limitations:
 - **Settlements in exports.** Settlement entries are kept in the exports (they are real payments, and the per-member paid/share/net figures depend on them) but are excluded from the total spent. In the Expense CSV a `Type` column reads `Settlement` or `Expense`, so you can filter them in a spreadsheet; in the PDF they carry the same icon and "Settlement" label as in the app.
 - **No offline data or offline writes.** See [Progressive Web App (PWA)](#progressive-web-app-pwa).
 - **Auth email limits.** The built-in sender is very limited; see [Auth email delivery](#auth-email-delivery).
-
-Ideas under consideration (none are committed work):
-
-- Verify a sending domain and configure custom SMTP so any friend can sign in
-- Delete guest members from the UI (blocked when referenced by expenses)
-- Offline write queue for a single designated "expense keeper" per group, replayed through the existing RPCs on reconnect
-- Receipt photo uploads (the main feature that would pressure the free-tier storage quota)
-- Custom Supabase email templates and a mobile layout audit
 
 ## Developer notes
 

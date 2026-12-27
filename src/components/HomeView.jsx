@@ -17,14 +17,13 @@ import { useMemo, useState } from 'react';
 
 /**
  * @param {Object} props
- * @param {Array<Object>} props.trips - Trip summaries; each may have `accessRole` (`'owner'`/`'admin'`/`'member'`, or falsy for an unclaimed legacy trip) and `archived_at`.
+ * @param {Array<Object>} props.trips - Trip summaries; each may have `accessRole` (`'owner'`/`'admin'`/`'member'`) and `archived_at`.
  * @param {(name: string) => Promise<boolean>} props.onAddTrip - Resolves `false` when creation failed, so the typed name is kept.
  * @param {(tripId: string) => void} props.onOpenTrip
- * @param {(tripId: string) => void} props.onClaimTrip - Shown only on trips with no `accessRole`.
  * @param {((tripId: string) => void)|null} [props.onRestoreTrip] - `null` in local mode (no archiving there); shown per-trip only when truthy **and** the trip is archived **and** the caller's `accessRole` is `'owner'`/`'admin'`.
  * @param {boolean} props.canCreateTrips
  */
-export default function HomeView({ trips, onAddTrip, onOpenTrip, onClaimTrip, onRestoreTrip, canCreateTrips }) {
+export default function HomeView({ trips, onAddTrip, onOpenTrip, onRestoreTrip, canCreateTrips }) {
   const [name, setName] = useState('');
   const [showArchived, setShowArchived] = useState(false);
 
@@ -49,7 +48,7 @@ export default function HomeView({ trips, onAddTrip, onOpenTrip, onClaimTrip, on
         <span>
           <strong>{trip.name}</strong>
           <small>{trip.memberCount} members - {trip.expenseCount} expenses</small>
-          <small>{trip.accessRole ? `Your role: ${trip.accessRole}` : 'Unclaimed group'}</small>
+          {trip.accessRole && <small>Your role: {trip.accessRole}</small>}
         </span>
         <span className="trip-total">
           <small>Total spent</small>
@@ -59,11 +58,6 @@ export default function HomeView({ trips, onAddTrip, onOpenTrip, onClaimTrip, on
           <button className="secondary-button" type="button" onClick={() => onOpenTrip(trip.id)}>
             Open
           </button>
-          {!trip.accessRole ? (
-            <button className="secondary-button" type="button" onClick={() => onClaimTrip(trip.id)}>
-              Claim ownership
-            </button>
-          ) : null}
           {archived && canManage && onRestoreTrip ? (
             <button className="secondary-button" type="button" onClick={() => onRestoreTrip(trip.id)}>
               Restore
