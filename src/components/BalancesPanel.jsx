@@ -1,3 +1,4 @@
+import { formatAmount } from '../lib/format';
 /**
  * Two-card balances view: each member's paid/share/net position, and
  * the suggested transfers (from `lib/balances.js`'s
@@ -18,7 +19,7 @@
 export default function BalancesPanel({ memberSummary, settlements, onMarkSettled, canMarkSettled }) {
   return (
     <section className="grid-panel">
-      <article className="card stack">
+      <article className="card stack balance-panel">
         <div>
           <p className="eyebrow">Member summary</p>
           <h2>Who paid what</h2>
@@ -33,14 +34,14 @@ export default function BalancesPanel({ memberSummary, settlements, onMarkSettle
           {memberSummary.map((member) => (
             <div className="summary-row" key={member.id}>
               <span>{member.name}{member.active === false && ' (former)'}</span>
-              <span>INR {member.paid.toFixed(2)}</span>
-              <span>INR {member.share.toFixed(2)}</span>
-              <strong className={member.balance >= 0 ? 'positive' : 'negative'}>
-                INR {member.balance.toFixed(2)}
+              <span data-label="Paid">INR {formatAmount(member.paid)}</span>
+              <span data-label="Share">INR {formatAmount(member.share)}</span>
+              <strong data-label="Net position" className={member.balance >= 0 ? 'positive' : 'negative'}>
+                INR {formatAmount(member.balance)}
               </strong>
               {(member.sent > 0 || member.received > 0) && (
                 <small className="summary-transfers">
-                  Settlements &middot; Sent INR {member.sent.toFixed(2)} &middot; Received INR {member.received.toFixed(2)}
+                  Settlements &middot; Sent INR {formatAmount(member.sent)} &middot; Received INR {formatAmount(member.received)}
                 </small>
               )}
             </div>
@@ -59,7 +60,7 @@ export default function BalancesPanel({ memberSummary, settlements, onMarkSettle
                 <span>{item.from}</span>
                 <span>pays</span>
                 <span>{item.to}</span>
-                <strong>INR {item.amount.toFixed(2)}</strong>
+                <strong>INR {formatAmount(item.amount)}</strong>
               </div>
               {onMarkSettled ? (
                 <button

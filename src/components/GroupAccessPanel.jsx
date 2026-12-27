@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/format';
 /**
  * The group's admin panel: member list with role management and
  * removal, an invite-creation form, and active/past invitations.
@@ -28,14 +29,6 @@
  */
 
 import { useMemo, useState } from 'react';
-
-/** Formats a timestamp for display (e.g. invite expiry/used-at), or `'N/A'` for a falsy or unparseable value. */
-function formatDateTime(value) {
-  if (!value) return 'N/A';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'N/A';
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
 
 /**
  * @param {Object} props
@@ -175,7 +168,7 @@ export default function GroupAccessPanel({
       <article
         key={invite.id}
         className="subdued-panel stack compact"
-        style={{ opacity: isActive ? 1 : 0.55 }}
+        data-invite-state={isActive ? 'active' : 'history'}
       >
         <p className="eyebrow">
           {isActive ? '🟢 Active' : invite.accepted_at ? '✅ Used' : '⏱ Expired'}
@@ -217,7 +210,7 @@ export default function GroupAccessPanel({
   }
 
   return (
-    <section className="card stack">
+    <section className="card stack access-panel">
       <div>
         <p className="eyebrow">Group access</p>
         <h2>Roles and invitations</h2>

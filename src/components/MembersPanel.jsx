@@ -35,7 +35,7 @@ export default function MembersPanel({ members, onAddMember, canManageMembers })
   }
 
   return (
-    <section className="card stack">
+    <section className="card stack members-panel">
       <div>
         <p className="eyebrow">Members</p>
         <h2>Trip group</h2>

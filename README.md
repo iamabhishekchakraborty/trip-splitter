@@ -63,7 +63,7 @@ Trip Splitter is a React + Supabase web app for splitting shared trip expenses. 
 | --- | --- |
 | UI | React 18 + Vite 7 (JavaScript/JSX, plain CSS, no router or state library) |
 | Backend | Supabase: Postgres, Auth (email magic link), PostgREST, Row Level Security |
-| PDF export | `jspdf` + `html2canvas`, lazy-loaded only when the PDF button is used |
+| PDF export | `jspdf`, loaded when a PDF is requested |
 | Hosting | Vercel Hobby (static build) |
 | Auth email | Supabase built-in sender, or custom SMTP (for example Resend) |
 | Installable / offline shell | Hand-written `manifest.json` + service worker (no PWA plugin dependency) |
@@ -125,7 +125,9 @@ Design principles:
 | `components/GroupAccessPanel.jsx` | Roles, user removal, invite creation, active invites (copy / WhatsApp), invite history |
 | `components/InviteAcceptPanel.jsx` | Accept an invite from a pasted token or a `?invite=` link |
 | `lib/balances.js` | Pure functions: per-member totals, settlement suggestions, equal splits |
-| `lib/exports.js` | CSV and PDF generation |
+| `lib/exports.js` | CSV generation, download filenames and lazy PDF loading |
+| `lib/tripPdf.js` | Paginated A4 PDF layout, entry wrapping and font fallback |
+| `lib/format.js` | Shared date, amount and report labels |
 | `lib/localStore.js` | `localStorage` persistence for local demo mode |
 | `lib/supabase.js` | Supabase client creation and configuration detection |
 
@@ -142,7 +144,7 @@ Design principles:
 
 ### Prerequisites
 
-- Node.js 22.12+ on the 22.x line or Node 24 LTS and npm for Vite and the Cucumber test runner
+- Node.js 22.13+ on the 22.x line or Node 24 LTS and npm for Vite, Cucumber and the PDF.js test reader
 - (Supabase mode only) a free Supabase project
 
 ### Local demo mode (no backend)
@@ -262,7 +264,9 @@ Use the buttons in the group header:
 
 - **Settlement CSV**: trip total, one row per member with Expenses paid / Expense share / Settlements sent / Settlements received / Net Position and a status (Receives / Pays / Settled), and the suggested transfers. Best for sharing how to settle up.
 - **Expense CSV**: one row per expense with a `Type` column (`Expense` or `Settlement`), payer, split method, readable split details and timestamps. Best for reviewing what made up the total.
-- **PDF report**: total spent, member summary, suggested transfers and the detailed expense history (settlements are labelled). It is rendered in the browser (`jspdf` + `html2canvas`) and downloaded directly as a `.pdf`, with no print dialog and no popup, so popup blockers are not an issue.
+- **PDF report** includes total spent, member balances, transfers and dated expense history. jsPDF writes compressed, searchable text directly in the browser. A4 pages have numbered footers and continuation headings. Entries stay together when they fit on a page. Lines outside the built-in font's supported character range use a small browser-rendered image. Those lines depend on installed fonts and cannot be searched. Use CSV for the original Unicode text.
+
+The app and PDF use Indian digit grouping with two decimal places (INR 1,23,456.78). Expense dates retain the original calendar day. Timestamps show local time on a 24-hour clock. Download filenames use the local download date. CSV amounts use ungrouped decimals, expense dates use YYYY-MM-DD, and the summary generation time is an ISO timestamp in UTC. The expense CSV retains the stored timestamps.
 
 ### Invitations
 
@@ -567,7 +571,7 @@ Leave port 5173 free or run this checkout with the local Supabase URL and anon k
 
 A browser at localhost can still write to the hosted project selected by Vite. Use the following sequence for each database or authorization change. The repository includes local Supabase configuration and a CI workflow that runs the same automated checks.
 
-1. Install Node 22.12+ (or a supported newer LTS), Docker Desktop with its Linux container engine running, Supabase CLI (3.8.0 also works with the checked-in configuration), and the PostgreSQL client tools. Open PowerShell in the repo. Verify `docker info`, `supabase --version`, and `psql --version`. CI pins its CLI version in `.github/workflows/release-check.yml`. The checked-in local database uses PostgreSQL 15. Compare the hosted major version with `show server_version;` when preparing an upgrade rehearsal.
+1. Install Node 22.13+ (or a supported newer LTS), Docker Desktop with its Linux container engine running, Supabase CLI (3.8.0 also works with the checked-in configuration), and the PostgreSQL client tools. Open PowerShell in the repo. Verify `docker info`, `supabase --version`, and `psql --version`. CI pins its CLI version in `.github/workflows/release-check.yml`. The checked-in local database uses PostgreSQL 15. Compare the hosted major version with `show server_version;` when preparing an upgrade rehearsal.
 2. Install the locked frontend dependencies and run the standalone tests and production build.
 
    ```powershell
@@ -636,7 +640,7 @@ Use at least two user accounts: `owner_user` and `member_user`.
 
 5. Summary + export checks
    - Confirm per-member paid/share/net summary matches current expenses.
-   - Download detailed CSV and verify participant split rows.
+   - Download detailed CSV and verify the Split Details cell for each entry.
    - Download summary CSV and verify paid/share/net values.
    - Export PDF and verify it includes total spent, member summary, suggested transfers, and expense details.
 
@@ -910,7 +914,7 @@ Invite tokens are single-use. If you already joined, open the group from your li
 - **Trip names are globally unique.** The `trips.name` column is unique across all users, so two different people cannot both create a group called "Goa2026".
 - **Guest members cannot be deleted from the UI.** They can be added, and removing a *user* revokes access while keeping their member record. Cleaning up a mistaken guest name currently needs SQL.
 - **Invites cannot be revoked from the UI.** The `revoked_at` column and the server check exist; set it via SQL if needed. Revoked invites are hidden.
-- **Settlements in exports.** Settlement entries are kept in the exports (they are real payments, and the per-member paid/share/net figures depend on them) but are excluded from the total spent. In the Expense CSV a `Type` column reads `Settlement` or `Expense`, so you can filter them in a spreadsheet; in the PDF they carry the same icon and "Settlement" label as in the app.
+- **Settlements in exports.** Transfers affect net balances and appear in the separate sent and received figures. Spending and expense shares exclude them. The detailed CSV identifies transfers in the Type column and the PDF labels each settlement.
 - **No offline data or offline writes.** See [Progressive Web App (PWA)](#progressive-web-app-pwa).
 - **Auth email limits.** The built-in sender is very limited; see [Auth email delivery](#auth-email-delivery).
 

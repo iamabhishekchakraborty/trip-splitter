@@ -51,7 +51,7 @@ Then('Rahul sees a read-only ledger with reports', async function () {
   const page = this.actors.Rahul.page;
   await expect(page.getByRole('status')).toContainText('read-only');
   await expect(page.locator('.expense-item')).toContainText('Hotel');
-  await expect(page.locator('.total-box strong')).toHaveText('INR 1000.00');
+  await expect(page.locator('.total-box strong')).toHaveText('INR 1,000.00');
   for (const label of ['Save expense', 'Add', 'Remove', 'Restore group', 'Create invite token', 'Archive trip', 'Edit', 'Delete', 'Mark as settled']) {
     await expect(button(page, label)).toHaveCount(0);
   }
@@ -74,7 +74,7 @@ When('the owner restores the trip', async function () {
 
 Then('Rahul can record expenses again', async function () {
   await expect(button(this.actors.Rahul.page, 'Save expense')).toBeEnabled();
-  await expect(this.actors.Rahul.page.locator('.total-box strong')).toHaveText('INR 1000.00');
+  await expect(this.actors.Rahul.page.locator('.total-box strong')).toHaveText('INR 1,000.00');
 });
 
 When('Rahul removes Priya while she has the trip open', async function () {

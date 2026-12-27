@@ -78,6 +78,9 @@ Then('the owner sees a used invitation without its email and token', async funct
   await expect(roster(page)).toContainText('No active invites');
   await page.getByRole('button', { name: /Show invite history/ }).click();
   await expect(roster(page)).toContainText('Used:');
+  const history = roster(page).locator('[data-invite-state="history"]');
+  await expect(history).toHaveCSS('opacity', '1');
+  await expect(history).toContainText(/Used: \d{2} [A-Za-z]+ \d{4}, \d{2}:\d{2}/);
   await expect(roster(page)).not.toContainText('@example.test');
   expect((await roster(page).innerText()).includes(new URL(this.url).searchParams.get('invite'))).toBe(false);
   await expect(roster(page).locator('input[readonly]')).toHaveCount(0);

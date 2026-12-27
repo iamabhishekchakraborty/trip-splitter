@@ -4,7 +4,7 @@ Feature: Shared expense ledger and downloads
     Given a private trip with an owner
     And Rahul joins as a member
 
-  @smoke @ledger @exports
+  @smoke @ledger @exports @batch4
   Scenario: Edit a shared expense, settle once and export reports
     When Rahul records "Airport cab" for 5000
     And Owner records "Hotel booking" for 10000
@@ -28,7 +28,7 @@ Feature: Shared expense ledger and downloads
     And Rahul deletes "Lunch"
     Then the trip has no expenses or outstanding balances
 
-  @visual
+  @visual @batch4
   Scenario Outline: Trip controls fit the viewport
     When Rahul opens the ledger at <width> pixels wide
     Then primary actions are visible without horizontal page scrolling
@@ -36,3 +36,10 @@ Feature: Shared expense ledger and downloads
       | width |
       | 390   |
       | 1280  |
+
+  @batch4 @exports
+  Scenario: Three participants can read a long ledger on screen and in the PDF
+    Given Priya joins as an admin
+    And the owner logs twelve three-way payments with a long participant name
+    Then a phone and desktop show the ledger without overflowing
+    And the downloaded PDF includes each payment exactly once across pages

@@ -1,3 +1,4 @@
+import { formatAmount } from '../lib/format';
 /**
  * Home screen: create a trip, browse active trips as tiles, and (in
  * Supabase mode) a collapsed list of archived trips with a restore
@@ -40,19 +41,20 @@ export default function HomeView({ trips, onAddTrip, onOpenTrip, onRestoreTrip, 
     setName('');
   }
 
-  /** Renders one trip tile. `{ archived }` only controls the visual dimming and whether a Restore button can appear - it does not re-derive "is this trip archived" from `trip.archived_at` itself, so it must be passed consistently by the caller (it is: `true` only from the archived-trips map below). */
+  /** Renders one trip tile. `{ archived }` only controls the archive styling and whether a Restore button can appear - it does not re-derive "is this trip archived" from `trip.archived_at` itself, so it must be passed consistently by the caller (it is: `true` only from the archived-trips map below). */
   function renderTripTile(trip, { archived } = {}) {
     const canManage = trip.accessRole === 'owner';
     return (
-      <article className="trip-tile" key={trip.id} style={archived ? { opacity: 0.7 } : undefined}>
+      <article className="trip-tile" key={trip.id} data-archived={archived || undefined}>
         <span>
           <strong>{trip.name}</strong>
+          {archived && <small>Archived</small>}
           <small>{trip.memberCount} members - {trip.expenseCount} expenses</small>
           {trip.accessRole && <small>Your role: {trip.accessRole}</small>}
         </span>
         <span className="trip-total">
           <small>Total spent</small>
-          <strong>INR {Number(trip.totalSpent || 0).toFixed(2)}</strong>
+          <strong>INR {formatAmount(trip.totalSpent || 0)}</strong>
         </span>
         <div className="row wrap-gap">
           <button className="secondary-button" type="button" onClick={() => onOpenTrip(trip.id)}>

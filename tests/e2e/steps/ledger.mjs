@@ -7,7 +7,7 @@ import { button } from './access.mjs';
 import { rpc } from '../local.mjs';
 
 const entry = (page, description) => page.locator('.expense-item').filter({ hasText: description });
-const money = amount => 'INR ' + amount.toFixed(2);
+const money = amount => 'INR ' + amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 When('{word} records {string} for {int}', async function (name, description, amount) {
   const page = await this.open(name);
@@ -90,36 +90,25 @@ Then('the three downloads agree on the trip, payments and settlement', async fun
   expect(table.find(r => r[0] === 'Member')).toEqual([
     'Member', 'Expenses paid', 'Expense share', 'Settlements sent', 'Settlements received', 'Net Position', 'Status'
   ]);
-  for (const row of amounts) expect(table.find(r => r[0] === row[0])).toEqual([...row, '0', 'Settled']);
+  for (const row of amounts) expect(table.find(r => r[0] === row[0])).toEqual([...row, '0.00', 'Settled']);
   expect(table.at(-1)[0]).toBe('Everyone is settled');
 
-  // The current PDF is a raster image. Inspect the rendered source as well as the download.
-  await page.evaluate(() => {
-    const observer = new MutationObserver(changes => {
-      for (const change of changes) for (const node of change.addedNodes) {
-        if (node.textContent?.includes('Trip settlement report')) {
-          window.reportText = node.textContent;
-          window.reportRows = Array.from(node.querySelector('table').tBodies[0].rows,
-            row => Array.from(row.cells, cell => cell.textContent.trim()));
-          observer.disconnect();
-        }
-      }
-    });
-    observer.observe(document.body, { childList: true });
-  });
+  expect(table[2][2]).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
   const pdf = await download(page, 'PDF report', prefix + '-report', 'pdf');
-  const report = await page.evaluate(() => window.reportText);
-  for (const value of [this.name, '16000.00', 'Airport cab', 'Hotel booking', '2000.00', 'Everyone is settled']) {
+  const pages = await readReport(pdf);
+  expect(pages).toHaveLength(1);
+  expect(pdf.length).toBeLessThan(100000);
+  this.log('Downloaded PDF size in bytes ' + pdf.length);
+  const [report] = pages;
+  for (const value of [this.name, 'Total spent INR 16,000.00', 'Airport cab', 'Hotel booking', 'Settlement', 'Everyone is settled']) {
     expect(report).toContain(value);
   }
-  const pdfRows = await page.evaluate(() => window.reportRows);
-  for (const [name, ...values] of amounts) {
-    expect(pdfRows.find(r => r[0] === name)).toEqual([name, ...values.map(v => 'INR ' + v), 'INR 0.00', 'Settled']);
+  for (const [name, paid, share, sent, received] of amounts) {
+    expect(report).toContain(name + ' Settled INR 0.00 Expenses paid ' + money(+paid) + ' Share ' + money(+share)
+      + ' Sent ' + money(+sent) + ' Received ' + money(+received));
   }
-  expect(report).not.toMatch(/@example\.test|\?invite=/);
-  expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
-  expect(pdf.includes('/Subtype /Image')).toBe(true);
-  expect(pdf.subarray(-16).toString()).toContain('%%EOF');
+  expect(pdf.includes('/Subtype /Image')).toBe(false);
+  await this.attach(pdf, 'application/pdf');
 });
 
 When('Rahul deletes {string}', async function (description) {
@@ -169,4 +158,79 @@ Then('primary actions are visible without horizontal page scrolling', async func
     await this.attach(expected, 'image/png');
     throw Error('Visual change detected. Compare the current and approved images in the report.');
   }
+});
+
+async function readReport(pdf) {
+  expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+  expect(pdf.subarray(-16).toString()).toContain('%%EOF');
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(pdf), useSystemFonts: true });
+  try {
+    const doc = await task.promise;
+    const pages = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const { items } = await page.getTextContent();
+      const text = items.map(item => item.str).join(' ').replace(/\s+/g, ' ');
+      expect(text).toContain('Page ' + i + ' of ' + doc.numPages);
+      expect(text).not.toMatch(/@example\.test|\?invite=/);
+      expect(items.filter(item => item.str.trim()).every(item =>
+        item.transform[4] >= 30 && item.transform[4] + item.width < page.view[2] - 28 &&
+        item.transform[5] >= 24 && item.transform[5] < page.view[3] - 20)).toBe(true);
+      pages.push(text);
+    }
+    return pages;
+  } finally {
+    await task.destroy();
+  }
+}
+
+When('the owner logs twelve three-way payments with a long participant name', async function () {
+  const { Owner, Priya } = this.actors;
+  await rpc(Priya, 'update_my_display_name', { p_display_name: 'Priya' + 'x'.repeat(54) + ' \u092a\u094d\u0930\u093f\u092f\u093e' });
+  const { members } = await rpc(Owner, 'trip_ledger', { p_trip_id: this.trip });
+  expect(members).toHaveLength(3);
+  for (let i = 1; i <= 12; i++) {
+    await rpc(Owner, 'save_expense_with_splits', {
+      p_trip_id: this.trip, p_description: 'Payment #' + String(i).padStart(2, '0') + ' Airport shuttle',
+      p_amount: 12345, p_paid_by: members.find(m => m.user_id === Owner.id).id,
+      p_expense_date: '2026-12-27', p_split_type: 'equal',
+      p_splits: members.map(m => ({ member_id: m.id, share_amount: 4115 }))
+    });
+  }
+});
+
+Then('a phone and desktop show the ledger without overflowing', async function () {
+  const page = await this.open('Priya');
+  await expect(page.locator('.total-box strong')).toHaveText('INR 1,48,140.00');
+  await expect(page.locator('.expense-item')).toHaveCount(12);
+  await expect(page.locator('.expense-item').first()).toContainText('27 Dec 2026');
+  for (const width of [360, 768, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const overflow = await page.locator('.summary-row > *, .chip, .export-actions button').evaluateAll(nodes =>
+      nodes.filter(n => n.scrollWidth > n.clientWidth + 1 && n.clientWidth).map(n => n.tagName));
+    expect(overflow).toEqual([]);
+    const chip = page.locator('.members-panel .chip').filter({ hasText: 'Owner' });
+    expect((await chip.boundingBox()).height).toBeLessThan(55);
+  }
+});
+
+Then('the downloaded PDF includes each payment exactly once across pages', async function () {
+  const pdf = await download(this.actors.Priya.page, 'PDF report', 'goa-' + this.id + '-report', 'pdf');
+  const pages = await readReport(pdf);
+  expect(pages.length).toBeGreaterThan(1);
+  // Browser-rendered fallback for the Devanagari part of the long display name.
+  expect(pdf.includes('/Subtype /Image')).toBe(true);
+  expect(pages[0]).toContain('Total spent INR 1,48,140.00');
+  expect(pages[0]).toContain('Rahul pays Owner INR 49,380.00');
+  for (const page of pages.slice(1)) expect(page).toContain('Expense history (continued)');
+  const text = pages.join(' ');
+  for (let i = 1; i <= 12; i++) {
+    const title = 'Payment #' + String(i).padStart(2, '0') + ' Airport shuttle';
+    expect(text.split(title)).toHaveLength(2);
+    expect(text).toContain(title + ' INR 12,345.00 27 Dec 2026 / Equal split Paid by Owner');
+  }
+  expect(text.match(/Share for Rahul INR 4,115.00/g)).toHaveLength(12);
+  await this.attach(pdf, 'application/pdf');
 });

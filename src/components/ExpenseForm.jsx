@@ -22,15 +22,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useExpenseValidation } from './useExpenseValidation';
 import { buildEqualSplits } from '../lib/balances';
-
-/** Today's date as a `YYYY-MM-DD` string, suitable for an `<input type="date">` value - used both as the initial `expenseDate` and to reset it after a successful submit. */
-function getTodayInputValue() {
-  const today = new Date();
-  const year = today.getFullYear();
-  const month = String(today.getMonth() + 1).padStart(2, '0');
-  const day = String(today.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
+import { localDateStamp } from '../lib/format';
 
 /**
  * @param {Object} props
@@ -41,7 +33,7 @@ function getTodayInputValue() {
 export default function ExpenseForm({ members, onAddExpense, canAddExpenses, saving }) {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
-  const [expenseDate, setExpenseDate] = useState(getTodayInputValue);
+  const [expenseDate, setExpenseDate] = useState(localDateStamp);
   const [paidBy, setPaidBy] = useState('');
   const [splitType, setSplitType] = useState('equal');
   const [selectedMemberIds, setSelectedMemberIds] = useState([]);
@@ -117,7 +109,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
 
     setDescription('');
     setAmount('');
-    setExpenseDate(getTodayInputValue());
+    setExpenseDate(localDateStamp());
     setSplitType('equal');
     setSelectedMemberIds(memberIds);
   }
@@ -176,14 +168,14 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
             </select>
             {validation.message('payer')}
           </label>
+          <label>
+            <span>Split type</span>
+            <select value={splitType} onChange={(e) => setSplitType(e.target.value)} disabled={!canAddExpenses || !members.length}>
+              <option value="equal">Equal</option>
+              <option value="manual">Manual</option>
+            </select>
+          </label>
         </div>
-        <label>
-          <span>Split type</span>
-          <select value={splitType} onChange={(e) => setSplitType(e.target.value)} disabled={!canAddExpenses || !members.length}>
-            <option value="equal">Equal</option>
-            <option value="manual">Manual</option>
-          </select>
-        </label>
         <div className="stack subdued-panel">
           <div>
             <p className="eyebrow">Split between</p>

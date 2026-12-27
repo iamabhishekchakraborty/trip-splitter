@@ -1,3 +1,4 @@
+import { formatAmount, formatDateTime, formatExpenseDate, localDateStamp } from '../src/lib/format.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expenseFieldErrors, buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
@@ -110,4 +111,18 @@ test('manual splits require explicit shares and compare exact paise', () => {
     if (share === '0') assert.deepEqual(errors, {});
     else assert.ok(errors['share-0']);
   }
+});
+
+test('INR presentation uses Indian grouping and preserves signed paise', () => {
+  assert.equal(formatAmount(1234567.8), '12,34,567.80');
+  assert.equal(formatAmount(-1234.05), '-1,234.05');
+  assert.equal(formatAmount(0), '0.00');
+});
+
+test('calendar days, local filenames and 24-hour timestamps stay distinct', () => {
+  assert.equal(formatExpenseDate('2026-12-27'), '27 Dec 2026');
+  assert.equal(formatExpenseDate('bad date'), 'Unknown date');
+  assert.equal(localDateStamp(new Date(2027, 0, 3, 0, 5)), '2027-01-03');
+  assert.equal(formatDateTime(new Date(2027, 0, 3, 18, 5)), '03 Jan 2027, 18:05');
+  assert.equal(formatDateTime(null), 'Unknown time');
 });

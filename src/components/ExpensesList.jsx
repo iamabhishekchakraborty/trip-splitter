@@ -1,3 +1,4 @@
+import { formatAmount, formatExpenseDate, formatDateTime } from '../lib/format';
 /**
  * Expense history: one card per expense (settlements styled
  * distinctly - money-with-wings icon, "Settlement" chip - per
@@ -33,31 +34,6 @@
 import { useEffect, useState } from 'react';
 import { useExpenseValidation } from './useExpenseValidation';
 import { buildEqualSplits } from '../lib/balances';
-
-/** Formats a full timestamp (e.g. `created_at`/`updated_at`) for display, or `'Unknown time'` for a falsy/unparseable value. */
-function formatLoggedAt(value) {
-  if (!value) return 'Unknown time';
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown time';
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short'
-  }).format(date);
-}
-
-/** Formats a date-only value (`expense_date`) for display. Appends `T00:00:00` before parsing so the date is interpreted in the local timezone rather than as UTC midnight (which could otherwise display as the previous day in timezones behind UTC). `'Unknown date'` for a falsy/unparseable value. */
-function formatExpenseDate(value) {
-  if (!value) return 'Unknown date';
-
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return 'Unknown date';
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium'
-  }).format(date);
-}
 
 /**
  * @param {Object} props
@@ -221,13 +197,13 @@ export default function ExpensesList({
                   Paid by {memberMap[expense.paid_by] || 'Unknown'} - {expense.is_settlement ? 'Settlement payment' : expense.split_type}
                 </p>
                 <p className="muted">Expense date {formatExpenseDate(expense.expense_date)}</p>
-                <p className="muted">Logged {formatLoggedAt(expense.created_at)}</p>
+                <p className="muted">Logged {formatDateTime(expense.created_at)}</p>
                 {expense.updated_at && expense.updated_at !== expense.created_at ? (
-                  <p className="muted">Updated {formatLoggedAt(expense.updated_at)}</p>
+                  <p className="muted">Updated {formatDateTime(expense.updated_at)}</p>
                 ) : null}
               </div>
               <div className="stack mini align-end-text">
-                <strong>INR {Number(expense.amount).toFixed(2)}</strong>
+                <strong>INR {formatAmount(expense.amount)}</strong>
                 {canManageExpense(expense) ? (
                   <div className="row wrap-gap">
                     <button className="secondary-button small" type="button" onClick={() => startEditing(expense)}>
@@ -247,7 +223,7 @@ export default function ExpensesList({
             <div className="chip-row">
               {expense.splits.map((split, index) => (
                 <span className="chip subtle" key={index}>
-                  {memberMap[split.member_id]}: INR {Number(split.share_amount).toFixed(2)}
+                  {memberMap[split.member_id]}: INR {formatAmount(split.share_amount)}
                 </span>
               ))}
             </div>

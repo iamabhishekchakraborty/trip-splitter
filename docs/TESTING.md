@@ -10,7 +10,7 @@ The pushed checkpoint was `fb7b9b0` on `feature/trip-splitter-revamp`. Batch 1 r
 
 ## First run on Windows
 
-Use the repository root in PowerShell. Use Node 22.12+ on the 22.x line, or Node 24 LTS. CI uses Node 22. Install Docker Desktop with Linux containers, the Supabase CLI and the PostgreSQL client tools. Ensure `psql` is on PATH. Use an isolated local development stack and a trusted network. The CLI may expose local ports and print local secrets. Keep its status output private.
+Use the repository root in PowerShell. Use Node 22.13+ on the 22.x line, or Node 24 LTS. CI uses Node 22. Install Docker Desktop with Linux containers, the Supabase CLI and the PostgreSQL client tools. Ensure `psql` is on PATH. Use an isolated local development stack and a trusted network. The CLI may expose local ports and print local secrets. Keep its status output private.
 
 ```powershell
 node --version
@@ -55,6 +55,7 @@ npm.cmd run test:e2e -- --tags '@auth or @exports'
 npm.cmd run test:e2e -- --name 'Revocation takes effect'
 npm.cmd run test:e2e -- --tags '@batch2 or @exports'
 npm.cmd run test:e2e -- --tags '@batch3'
+npm.cmd run test:e2e -- --tags '@batch4 or @auth'
 ```
 
 Check the scenario count and failures in the output. A typo in a filter can select zero scenarios. Cucumber uses one worker and no retries. There is no automatic retry masking an intermittent failure.
@@ -89,7 +90,7 @@ Use `webkit` in both commands for WebKit. Chromium headless is the default and t
 | [ledger.test.js](../tests/ledger.test.js) | Fast deterministic business logic tests. |
 | [release-check.yml](../.github/workflows/release-check.yml) | GitHub Actions checks and short-lived reports. |
 
-Cucumber JS owns scenario discovery, hooks and reports. Playwright drives browsers and supplies retrying locator assertions. Node fetch exercises Supabase Auth and PostgREST directly. csv-parse reads the actual downloadable files. A second browser driver or test runner would duplicate these responsibilities. Use the npm scripts rather than playwright test. No runtime application dependency is required.
+Cucumber JS owns scenario discovery, hooks and reports. Playwright drives browsers and supplies retrying locator assertions. Node fetch exercises Supabase Auth and PostgREST directly. csv-parse reads downloaded CSVs. The development dependency pdfjs-dist reads the actual PDF downloads and requires Node 22.13+ or Node 24. It stays outside the app bundle. A second browser driver or test runner would duplicate these responsibilities. Use the npm scripts rather than playwright test. No runtime application dependency is required.
 
 ### Startup, data and trust boundaries
 
@@ -123,19 +124,27 @@ The original checks now span multiple layers. Keep these references current as s
 | 17–19 · Removal and revocation | access.feature leaves a second account open, removes it, dispatches focus, and verifies the notice, empty home page and denied REST reads and writes. The SQL suite independently checks permission enforcement. |
 | 20 · Former participant in new expenses | participants.feature covers removal with and without history, settling a former member and rejoining. participants.sql checks stale writes, guest eligibility, collisions and archived names. |
 | 21–23 · Archive and restore | access.feature checks UI restrictions and retained spending. access.sql tries archived writes including guest names, role changes, invitations, expenses and settlements. |
-| 24 · Downloads | ledger.feature verifies filenames, CSV fields, settlement status, account privacy, rendered PDF source, PDF header, image and end marker. The current PDF is rasterized. Visual quality and page breaks still need review. |
+| 24 · Downloads | ledger.feature verifies filenames, CSV fields, settlement status, account privacy, PDF text, size, page bounds, repeated headings and entry counts. |
 
 ### Batch 2 regression checks
 
 Three previously failing examples now run in [participants.feature](../tests/e2e/features/participants.feature). A fourth removes a debtor, pays the outstanding balance and rejoins with the same account. The fixture uses a fresh invitation. Check that history stays linked and only one participant is selectable.
 
-The export smoke scenario uses INR 10,000 and INR 6,000 in expenses and a transfer of INR 2,000. Each person has an INR 8,000 share and zero net. Compare the individual spending and transfer columns in the summary CSV and the PDF source table. The PDF binary checks only confirm an image-based document. Review page breaks separately.
+The export smoke scenario uses INR 10,000 and INR 6,000 in expenses and a transfer of INR 2,000. Each person has an INR 8,000 share and zero net. Compare the individual spending and transfer columns in the summary CSV and the downloaded PDF text.
 
 ### Batch 3 regression checks
 
 [feedback.feature](../tests/e2e/features/feedback.feature) promotes the missing-description example into normal regression. It counts POST requests to the save RPC, checks that whitespace fails, verifies focus and preserved data, and confirms one trimmed entry after correction. A second scenario checks simultaneous errors and an invalid edit against the stored ledger. The manual split scenario in ledger.feature checks the inline total error. Unit cases cover missing or stale payers, precision, explicit zero shares and exact sums.
 
 The navigation scenarios check the owner's list before and after another account accepts an invitation, and the member's list after a settlement. Existing access tests also check promotion, removal, lost access, archive and restore messages. Group notices expire after eight seconds. Assert them immediately after the action. No test depends on waiting for that timeout.
+
+### Batch 4 regression checks
+
+Run the @batch4 or @auth filter above. The smoke download must be a single page under 100,000 bytes, contain searchable names, amounts and descriptions, and have no page image. PDF.js checks each page number, text bounds and privacy. Each export scenario attaches its generated PDF to the Cucumber report. The report uses synthetic accounts and trip names.
+
+The longer example uses an owner, a member and an admin, a long mixed-script display name, and twelve expenses of INR 12,345. It checks the total INR 1,48,140, suggested payments, one copy of every expense, split amounts and continuation headings. Browser fallback images are expected for lines containing unsupported glyphs. Text extraction cannot verify their visual appearance. Review the PDF attachments if fonts or wrapping change.
+
+The same example checks content width and chip height at 360, 768 and 1280 CSS pixels. The existing @visual screenshots remain at 390 and 1280. The Mailpit invitation scenario checks full opacity and the local 24-hour timestamp in used history. Unit tests cover signed amounts, Indian grouping, calendar dates and filename dates.
 
 ### Known defects
 
@@ -165,7 +174,7 @@ Before a release, review changes to the actual production Auth redirect configur
 2. Add missing steps in tests/e2e/steps. Use ordinary async functions so Cucumber binds the scenario World. Use this.actor, this.join, this.open, this.home and this.address for fixture isolation. Keep setup and teardown paired if adding additional trips, addresses, buckets or services.
 3. Use Playwright roles, exact labels and scoped locators. Assert a positive loaded state before absence. Await the UI change or a specific network response. Avoid arbitrary sleeps. For security rules, verify both UI restrictions and a direct REST or SQL denial with the correct reason.
 4. Reproduce the original failure first, implement the change, verify the targeted scenario and run test:all. Review reports and keep the test with the fix. Do not log keys, authentication links, passwords, whole auth responses or browser storage.
-5. When invitation-only onboarding lands, adapt the owner bootstrap and first-sign-in fixture. Keep user-facing onboarding coverage separate from fixture provisioning. If PDF rendering becomes text-based, replace the image expectation with text and pagination assertions.
+5. When invitation-only onboarding lands, adapt the owner bootstrap and first-sign-in fixture. Keep user-facing onboarding coverage separate from fixture provisioning.
 
 ## Troubleshooting
 

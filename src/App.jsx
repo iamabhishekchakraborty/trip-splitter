@@ -1,3 +1,4 @@
+import { formatAmount, localDateStamp } from './lib/format';
 /**
  * Application root - and the app's single "controller".
  *
@@ -158,21 +159,6 @@ function getFriendlyErrorMessage(errorLike) {
   }
 
   return message;
-}
-
-/**
- * Today's date as `YYYY-MM-DD` in the user's local time zone - the same value
- * `ExpenseForm` uses for its default date. (`new Date().toISOString()` would
- * give the UTC date instead, which is a day behind for a few hours after local
- * midnight in time zones ahead of UTC, such as India.)
- *
- * @returns {string}
- */
-function getLocalDateString() {
-  const today = new Date();
-  const month = String(today.getMonth() + 1).padStart(2, '0');
-  const day = String(today.getDate()).padStart(2, '0');
-  return `${today.getFullYear()}-${month}-${day}`;
 }
 
 /**
@@ -992,7 +978,7 @@ export default function App() {
    * afterwards.
    *
    * The expense is dated with the user's local date
-   * (`getLocalDateString`). The "Settlement recorded." message is set
+   * (`localDateStamp`). The "Settlement recorded." message is set
    * after the trip reload, because the reload clears the banners.
    *
    * @param {{from: string, to: string, fromId: string, toId: string, amount: number}} settlement - One item of the suggested-transfers list (`simplifySettlements`).
@@ -1015,7 +1001,7 @@ export default function App() {
     }
 
     const confirmed = window.confirm(
-      `Record that ${settlement.from} paid ${settlement.to} INR ${settlement.amount.toFixed(2)}?\n\nThis will be added as a settlement entry and the balances will update accordingly.`
+      `Record that ${settlement.from} paid ${settlement.to} INR ${formatAmount(settlement.amount)}?\n\nThis will be added as a settlement entry and the balances will update accordingly.`
     );
     if (!confirmed) return;
 
@@ -1024,7 +1010,7 @@ export default function App() {
       amount: settlement.amount,
       paid_by: settlement.fromId,
       split_type: 'manual',
-      expense_date: getLocalDateString(),
+      expense_date: localDateStamp(),
       is_settlement: true,
       expected_version: selectedTrip.ledger_version || 0,
       splits: [{ member_id: settlement.toId, share_amount: settlement.amount }]
@@ -1359,6 +1345,7 @@ export default function App() {
           isGroupView ? (
             <>
               <GroupHeader
+                archived={archived}
                 tripName={selectedTrip?.name || 'Trip group'}
                 totalSpent={totalSpent}
                 role={currentRole}
@@ -1383,25 +1370,25 @@ export default function App() {
                   )}
                 </div>
               )}
-              <section className={archived ? 'stack' : 'grid-panel main-grid'}>
+              <div className="main-grid">
                 <MembersPanel members={activeMembers} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin && !archived} />
                 {!archived && <ExpenseForm members={activeMembers} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />}
-              </section>
-              {!isLocalMode && currentRole ? (
-                <GroupAccessPanel
-                  session={session}
-                  isOwner={isOwner}
-                  isAdmin={isAdmin}
-                  readOnly={archived}
-                  tripName={selectedTrip?.name || 'Trip group'}
-                  memberships={groupMemberships}
-                  invites={groupInvites}
-                  pastInvites={groupPastInvites}
-                  onCreateInvite={handleCreateInvite}
-                  onRemoveMember={handleRemoveTripMember}
-                  onUpdateRole={handleUpdateRole}
-                />
-              ) : null}
+                {!isLocalMode && currentRole ? (
+                  <GroupAccessPanel
+                    session={session}
+                    isOwner={isOwner}
+                    isAdmin={isAdmin}
+                    readOnly={archived}
+                    tripName={selectedTrip?.name || 'Trip group'}
+                    memberships={groupMemberships}
+                    invites={groupInvites}
+                    pastInvites={groupPastInvites}
+                    onCreateInvite={handleCreateInvite}
+                    onRemoveMember={handleRemoveTripMember}
+                    onUpdateRole={handleUpdateRole}
+                  />
+                ) : null}
+              </div>
               <BalancesPanel
                 memberSummary={memberSummary}
                 settlements={settlements}
