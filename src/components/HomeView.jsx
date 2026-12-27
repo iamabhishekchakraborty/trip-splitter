@@ -77,6 +77,7 @@ export default function HomeView({ trips, onAddTrip, onOpenTrip, onRestoreTrip, 
         </div>
         <form className="inline-form" onSubmit={handleSubmit}>
           <input
+            required pattern=".*\S.*" title="Enter a group name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Goa2026"

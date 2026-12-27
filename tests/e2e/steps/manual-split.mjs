@@ -16,7 +16,7 @@ When('Rahul enters a manual split with a missing rupee', async function () {
 
 Then('the mismatched split is rejected without writing', async function () {
   const page = this.actors.Rahul.page;
-  await expect(page.locator('.error-banner')).toContainText('Split total must match');
+  await expect(page.locator('.form-error')).toContainText('Split total must match');
   await expect(page.getByLabel('Description')).toHaveValue('Lunch');
   const ledger = await rpc(this.actors.Owner, 'trip_ledger', { p_trip_id: this.trip });
   expect(ledger.expenses).toHaveLength(0);

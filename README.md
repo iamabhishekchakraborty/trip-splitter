@@ -119,6 +119,7 @@ Design principles:
 | `components/GroupHeader.jsx` | Group title, your role, total spent, export buttons, archive, back to groups |
 | `components/MembersPanel.jsx` | Member names used in expenses; add guest names |
 | `components/ExpenseForm.jsx` | Add an expense (equal or manual split) |
+| `components/useExpenseValidation.jsx` | Shared add and edit form errors, accessible descriptions and focus management |
 | `components/ExpensesList.jsx` | Expense history, inline edit, delete, settlement styling |
 | `components/BalancesPanel.jsx` | Member summary and suggested transfers with "Mark as settled" |
 | `components/GroupAccessPanel.jsx` | Roles, user removal, invite creation, active invites (copy / WhatsApp), invite history |
@@ -236,8 +237,13 @@ In the Supabase dashboard, go to Authentication:
 - Add an expense with a description, amount, date (backdating is allowed), who paid, and how it is split.
   - **Equal split**: choose the participants; the amount is divided evenly and leftover paise are allocated one at a time to the first selected participants in list order.
   - **Manual split**: enter each participant's share; the shares must add up to the amount exactly in whole paise.
+- Add and edit forms show errors beside the fields and focus the first invalid field. The draft stays open. Enter a description, a positive amount with up to two decimal places, a date, a payer and at least one participant. For manual splits, type zero explicitly for a zero share. A blank share needs a value.
 - Each expense records when it was logged and, if changed, when it was last updated.
 - Edit and delete are available in the expense history. Only the expense creator or a group admin/owner may edit or delete. Editing updates the amount, description, date, payer and splits in one database call, and the server re-validates the split total and group membership.
+
+### Feedback and navigation
+
+Group confirmations appear near the top of the visible page for eight seconds and clear on navigation. Invite creation directs you to **Active invites**, where you can copy the link. The banner never contains the link. Archive, restore, lost access and consumed invitations have their own notices on the group list. Error banners remain available for recovery.
 
 ### Settling up
 
@@ -543,7 +549,7 @@ Consider Supabase Pro and/or Vercel Pro when one or more conditions are consiste
 
 ## Testing
 
-Start with the [automation guide](docs/TESTING.md) for prerequisites, the manual-to-automated coverage map, fixtures and cleanup, reports, CI and how to add scenarios. The suite exercises the real app with Playwright, Cucumber, local Supabase, REST and Mailpit. A separate known-defect profile tracks upcoming work.
+Start with the [automation guide](docs/TESTING.md) for prerequisites, the manual-to-automated coverage map, fixtures and cleanup, reports, CI and how to add scenarios. The suite exercises the real app with Playwright, Cucumber, local Supabase, REST and Mailpit. The optional known-defect profile is empty after Batch 3. All previously failing examples run in the regular suite.
 
 With Docker running, the short path from a clean checkout is
 

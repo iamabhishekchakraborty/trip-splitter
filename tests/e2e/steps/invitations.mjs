@@ -40,6 +40,7 @@ When('the owner creates a member invitation for Priya', async function () {
   await button(page, 'Create invite token').click();
   const link = page.locator('input[readonly]');
   await expect(link).toBeVisible();
+  await expect(page.locator('.feedback')).toHaveText('Invitation created. Copy the link from Active invites.');
   this.url = await link.inputValue();
   expect(new URL(this.url).origin).toBe(app);
   expect(Boolean(new URL(this.url).searchParams.get('invite'))).toBe(true);

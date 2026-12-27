@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
+import { expenseFieldErrors, buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
 import { escapeCsvValue } from '../src/lib/exports.js';
 import { updateLocalExpense, addLocalExpense, addLocalTrip, loadLocalHomeData, loadLocalTripData } from '../src/lib/localStore.js';
 
@@ -84,4 +84,30 @@ test('keep guests, active members and historical participants including zero sha
     { id: 'guest', user_id: null }, { id: 'active', active: true }];
   assert.deepEqual(computeMemberSummary(roster, [expense]).map(m => m.id), [...ids, 'guest', 'active']);
   assert.deepEqual(computeMemberSummary(roster, []).map(m => m.id), ['guest', 'active']);
+});
+
+const draft = {
+  description: 'Tea', amount: '0.30', expenseDate: '2026-12-27', paidBy: '0', members,
+  selectedMemberIds: ['0', '1'], splitType: 'manual',
+  manualSplits: [{ member_id: '0', share_amount: '0.10' }, { member_id: '1', share_amount: '0.20' }]
+};
+
+test('raw expense validation reports every invalid field and rejects stale payers', () => {
+  const errors = expenseFieldErrors({ ...draft, description: '  ', amount: '', paidBy: 'gone',
+    expenseDate: '', selectedMemberIds: [] });
+  assert.deepEqual(Object.keys(errors), ['description', 'amount', 'date', 'payer', 'participants']);
+  for (const amount of ['0', '-1', '0.001', '1e2', '10000000000']) {
+    assert.ok(expenseFieldErrors({ ...draft, amount }).amount);
+  }
+});
+
+test('manual splits require explicit shares and compare exact paise', () => {
+  assert.deepEqual(expenseFieldErrors(draft), {});
+  assert.ok(expenseFieldErrors({ ...draft, amount: '0.31' }).total);
+  for (const share of ['', '-1', '0.001', '0']) {
+    const errors = expenseFieldErrors({ ...draft, amount: '0.20',
+      manualSplits: [{ member_id: '0', share_amount: share }, draft.manualSplits[1]] });
+    if (share === '0') assert.deepEqual(errors, {});
+    else assert.ok(errors['share-0']);
+  }
 });

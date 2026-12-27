@@ -298,6 +298,9 @@ h2 { font-size: var(--text-lg); }
   border-radius: var(--radius-lg);
   padding: var(--space-4);
 }
+[aria-invalid="true"] {
+  border-color: var(--color-negative);
+}
 .form-error {
   color: var(--color-negative);
   font-size: var(--text-sm);
@@ -309,6 +312,15 @@ h2 { font-size: var(--text-lg); }
   border-radius: var(--radius-lg);
   padding: var(--space-4);
 }
+.feedback {
+  position: sticky;
+  top: var(--space-2);
+  z-index: 2;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-md);
+}
+.feedback.info-banner { background: #e4f1ef; }
+.feedback.error-banner { background: #fceeed; }
 .info-banner code {
   background: rgba(255, 255, 255, 0.7);
   border: 1px solid var(--color-border);

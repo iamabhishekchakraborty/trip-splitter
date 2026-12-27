@@ -117,6 +117,30 @@ export function buildEqualSplits(memberIds, totalAmount) {
   }));
 }
 
+// Validate raw inputs before numeric conversion can turn an empty share into zero.
+export function expenseFieldErrors({ description, amount, expenseDate, paidBy, members,
+  selectedMemberIds, splitType, manualSplits, editingIsSettlement }) {
+  const errors = {};
+  if (!description.trim()) errors.description = 'Enter an expense description.';
+  const total = paise(amount);
+  if (!(total > 0)) errors.amount = 'Enter a positive amount with up to two decimal places.';
+  if (!expenseDate) errors.date = 'Choose an expense date.';
+  if (!members.some(m => m.id === paidBy)) errors.payer = 'Choose who paid.';
+  if (!selectedMemberIds.length) errors.participants = 'Select at least one member to split this expense.';
+  if (splitType === 'manual' && !editingIsSettlement && selectedMemberIds.length) {
+    let sum = 0;
+    for (const id of selectedMemberIds) {
+      const share = paise(manualSplits.find(s => s.member_id === id)?.share_amount);
+      if (!Number.isFinite(share)) errors['share-' + id] = 'Enter zero or a positive share with up to two decimal places.';
+      sum += share;
+    }
+    if (total > 0 && Number.isFinite(sum) && sum !== total) {
+      errors.total = 'Split total must match the expense amount exactly.';
+    }
+  }
+  return errors;
+}
+
 export function validateExpense(expense, members) {
   const ids = new Set(members.map(member => member.id));
   const amount = paise(expense.amount);

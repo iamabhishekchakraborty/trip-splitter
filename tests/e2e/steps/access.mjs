@@ -24,6 +24,7 @@ When('the owner promotes Rahul in Group Access', async function () {
   owner.once('dialog', dialog => dialog.accept());
   await row(owner, 'Rahul').getByRole('combobox').selectOption('admin');
   await expect(row(owner, 'Rahul')).toContainText('Role: admin');
+  await expect(owner.getByRole('status')).toHaveText('Role updated.');
   await focus(rahul);
 });
 
@@ -83,6 +84,9 @@ When('Rahul removes Priya while she has the trip open', async function () {
   await button(row(page, 'Priya'), 'Remove').click();
   await expect(page.getByText('Member access removed.')).toBeVisible();
   await expect(row(page, 'Priya')).toHaveCount(0);
+  await page.getByRole('button', { name: /All groups/ }).click();
+  await expect(page.locator('.trip-tile')).toBeVisible();
+  await expect(page.locator('.feedback')).toHaveCount(0);
 });
 
 Then('Priya sees the access notice and loses the trip', async function () {

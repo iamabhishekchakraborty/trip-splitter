@@ -15,7 +15,7 @@ Feature: Shared expense ledger and downloads
     Then both accounts see zero balances and 16000 in spending
     And the three downloads agree on the trip, payments and settlement
 
-  @ledger
+  @ledger @batch3
   Scenario: Custom shares must add up before saving
     When Rahul enters a manual split with a missing rupee
     Then the mismatched split is rejected without writing

@@ -198,6 +198,7 @@ export default function App() {
    * - membershipByTrip: { tripId: role } for the signed-in user across
    *   all their trips.
    */
+  const signOutNotice = useRef('');
   const loadSequence = useRef(0);
   const pendingCreate = useRef(null);
   const pendingInvite = useRef(null);
@@ -228,7 +229,7 @@ export default function App() {
    * - pdfExporting: true while a PDF report is being generated; disables
    *   the PDF button.
    * - error / info: banner texts ('' means no banner). Handlers set them;
-   *   loadHomeData clears error, and loadTripData clears both.
+   *   navigation clears both unless the destination receives a notice.
    */
   const [session, setSession] = useState(null);
   const [currentProfile, setCurrentProfile] = useState(null);
@@ -251,6 +252,13 @@ export default function App() {
    */
   const isLocalMode = !hasSupabaseConfig;
   const isGroupView = Boolean(selectedTripId);
+
+  // Leave recovery instructions and home notices visible. Expire only trip confirmations.
+  useEffect(() => {
+    if (!selectedTripId || !info || pdfExporting) return;
+    const timeout = window.setTimeout(() => setInfo(''), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [selectedTripId, info, pdfExporting]);
 
   const currentRole = membershipByTrip[selectedTripId] || '';
   const isAdmin = isLocalMode || currentRole === 'owner' || currentRole === 'admin';
@@ -276,10 +284,11 @@ export default function App() {
     setGroupPastInvites([]);
   }
 
-  async function loadHomeData() {
+  async function loadHomeData(notice = '') {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
+    setInfo('');
     clearTripState();
     try {
       let rows = [];
@@ -291,6 +300,7 @@ export default function App() {
       }
       if (sequence !== loadSequence.current) return;
       setTrips(rows);
+      setInfo(notice);
       setMembershipByTrip(Object.fromEntries(rows.map(trip => [trip.id, trip.accessRole])));
     } catch (err) {
       if (sequence === loadSequence.current) {
@@ -379,7 +389,7 @@ export default function App() {
     });
   }
 
-  async function loadTripData(tripId) {
+  async function loadTripData(tripId, notice = '') {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
@@ -396,8 +406,7 @@ export default function App() {
         const role = ledger?.memberships.find(m => m.user_id === session?.user?.id)?.role;
         if (!role) {
           if (sequence === loadSequence.current) {
-            setInfo('You no longer have access to this group.');
-            await loadHomeData();
+            await loadHomeData('You no longer have access to this group.');
           }
           return;
         }
@@ -422,6 +431,7 @@ export default function App() {
       const memberships = ledger.memberships || [];
       const role = isLocalMode ? 'owner' : memberships.find(m => m.user_id === session?.user?.id)?.role;
       setMembershipByTrip(current => ({ ...current, [tripId]: role }));
+      setInfo(notice);
       setSelectedTripId(tripId);
       setSelectedTrip(ledger.trip);
       setMembers(ledger.members);
@@ -490,7 +500,8 @@ export default function App() {
    */
   useEffect(() => {
     if (isLocalMode) return;
-    loadHomeData();
+    loadHomeData(session?.user ? '' : signOutNotice.current);
+    signOutNotice.current = '';
   }, [isLocalMode, session?.user?.id]);
 
   // Recheck only the caller's membership and archive state. Avoid reloading
@@ -514,8 +525,7 @@ export default function App() {
       // A failed connection says nothing about the user's permissions.
       if (checkError || controller.signal.aborted || sequence !== loadSequence.current) return;
       if (!data) {
-        setInfo('You no longer have access to this group.');
-        await loadHomeData();
+        await loadHomeData('You no longer have access to this group.');
       } else if (data.trip_memberships[0]?.role !== currentRole || Boolean(data.archived_at) !== archived) {
         await loadTripData(selectedTripId);
       }
@@ -603,12 +613,13 @@ export default function App() {
     if (isLocalMode) return;
     setError('');
     setInfo('');
+    signOutNotice.current = 'Signed out successfully.';
     const { error: logoutError } = await supabase.auth.signOut();
     if (logoutError) {
+      signOutNotice.current = '';
       setError(getFriendlyErrorMessage(logoutError));
       return;
     }
-    setInfo('Signed out successfully.');
     clearTripState();
     setCurrentProfile(null);
   }
@@ -626,7 +637,11 @@ export default function App() {
       return;
     }
     setCurrentProfile(profile);
-    if (selectedTripId && !archived) await loadTripData(selectedTripId);
+    if (selectedTripId && !archived) await loadTripData(selectedTripId, 'Display name saved.');
+    else {
+      setError('');
+      setInfo('Display name saved.');
+    }
   }
 
   /**
@@ -681,9 +696,7 @@ export default function App() {
     }
 
     await loadHomeData();
-    await loadTripData(trip.id, { ...trip, accessRole: 'owner' });
-    // Set after the reloads: loadTripData clears the banners when it starts.
-    setInfo('Group created. You are the owner.');
+    await loadTripData(trip.id, 'Group created. You are the owner.');
     return true;
   }
 
@@ -714,8 +727,7 @@ export default function App() {
       return;
     }
 
-    setInfo(archived ? 'Group archived. It is now hidden from the active list.' : 'Group restored to active list.');
-    await loadHomeData();
+    await loadHomeData(archived ? 'Group archived. It is now hidden from the active list.' : 'Group restored to active list.');
   }
 
   /**
@@ -798,14 +810,12 @@ export default function App() {
       // The database refuses when the user is already in the group (and leaves the invitation
       // unused), so accepting a link can never change an existing member's role.
       if (msg.includes('already a member')) {
-        setInfo('You are already a member of that group - open it from your list. The invitation was not used.');
-        await loadHomeData();
+        await loadHomeData('You are already a member of that group - open it from your list. The invitation was not used.');
         return true;
       }
       // Already used, either by this user earlier or by someone else.
       if (msg.includes('already used') || msg.includes('already accepted')) {
-        setInfo('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
-        await loadHomeData();
+        await loadHomeData('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
         return true;
       }
       setError(getFriendlyErrorMessage(inviteError));
@@ -813,9 +823,8 @@ export default function App() {
     }
 
     await loadHomeData();
-    if (tripId) await loadTripData(tripId);
-    // Set after the reloads: loadTripData clears the banners when it starts.
-    setInfo('Invitation accepted.');
+    if (tripId) await loadTripData(tripId, 'Invitation accepted.');
+    else setInfo('Invitation accepted.');
     return true;
   }
 
@@ -850,7 +859,7 @@ export default function App() {
     if (isLocalMode) {
       try {
         addLocalMember(selectedTripId, name);
-        await loadTripData(selectedTripId);
+        await loadTripData(selectedTripId, 'Guest added.');
         return true;
       } catch (localError) {
         setError(localError.message);
@@ -863,7 +872,7 @@ export default function App() {
       setError(getFriendlyErrorMessage(memberError));
       return false;
     }
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Guest added.');
     return true;
   }
 
@@ -913,6 +922,8 @@ export default function App() {
   async function runWrite(action) {
     if (writeInFlight.current) return false;
     writeInFlight.current = true;
+    setInfo('');
+    setError('');
     setSaving(true);
     try {
       if (isLocalMode && navigator.locks) return await navigator.locks.request('trip-splitter:data', action);
@@ -961,13 +972,13 @@ export default function App() {
 
     if (isLocalMode) {
       addLocalExpense(selectedTripId, payload);
-      await loadTripData(selectedTripId);
+      await loadTripData(selectedTripId, 'Expense saved.');
       return true;
     }
 
     const didSave = await saveExpenseWithRpc(payload);
     if (!didSave) return false;
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Expense saved.');
     return true;
   }
 
@@ -1021,16 +1032,13 @@ export default function App() {
 
     if (isLocalMode) {
       addLocalExpense(selectedTripId, payload);
-      await loadTripData(selectedTripId);
-      setInfo('Settlement recorded.');
+      await loadTripData(selectedTripId, 'Settlement recorded.');
       return;
     }
 
     const didSave = await saveExpenseWithRpc(payload);
     if (!didSave) return;
-    await loadTripData(selectedTripId);
-    // Set after the reload: loadTripData clears the banners when it starts.
-    setInfo('Settlement recorded.');
+    await loadTripData(selectedTripId, 'Settlement recorded.');
   }
 
   /**
@@ -1059,13 +1067,13 @@ export default function App() {
 
     if (isLocalMode) {
       updateLocalExpense(selectedTripId, expenseId, payload);
-      await loadTripData(selectedTripId);
+      await loadTripData(selectedTripId, 'Changes saved.');
       return true;
     }
 
     const didSave = await saveExpenseWithRpc(payload, expenseId);
     if (!didSave) return false;
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Changes saved.');
     return true;
   }
 
@@ -1085,7 +1093,7 @@ export default function App() {
 
     if (isLocalMode) {
       deleteLocalExpense(selectedTripId, expenseId);
-      await loadTripData(selectedTripId);
+      await loadTripData(selectedTripId, 'Entry deleted.');
       return;
     }
 
@@ -1096,7 +1104,7 @@ export default function App() {
       setError(getFriendlyErrorMessage(deleteError));
       return;
     }
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Entry deleted.');
   }
 
   /**
@@ -1159,6 +1167,7 @@ export default function App() {
     }
 
     setPdfExporting(true);
+    const sequence = loadSequence.current;
     setInfo('Generating PDF, please wait...');
     try {
       await exportTripReportPdf({
@@ -1169,9 +1178,12 @@ export default function App() {
         expenses,
         members
       });
-      setInfo('PDF downloaded successfully.');
+      if (sequence === loadSequence.current) setInfo('PDF downloaded successfully.');
     } catch (err) {
-      setError('Failed to generate PDF. Please try again.');
+      if (sequence === loadSequence.current) {
+        setInfo('');
+        setError('Failed to generate PDF. Please try again.');
+      }
     } finally {
       setPdfExporting(false);
     }
@@ -1185,9 +1197,7 @@ export default function App() {
    * RPC enforces it too). The invitation expires after 7 days, the RPC's
    * default.
    *
-   * After the reload it shows an info message carrying the new link (set
-   * afterwards because the reload clears the banners); the link is also
-   * in the Active invites list. Resolves `true` if the invitation was
+   * The link appears only in Active invites. Resolves `true` if the invitation was
    * created and `false` if not (an error banner is set), so the invite
    * form can keep what was typed.
    *
@@ -1202,7 +1212,7 @@ export default function App() {
     }
 
     setError('');
-    const { data: newInvite, error: inviteError } = await supabase.rpc('create_trip_invitation', {
+    const { error: inviteError } = await supabase.rpc('create_trip_invitation', {
       p_trip_id: selectedTripId,
       p_invited_email: invited_email,
       p_role: role
@@ -1213,13 +1223,7 @@ export default function App() {
       return false;
     }
 
-    await loadTripData(selectedTripId);
-
-    // Set after the reload: loadTripData clears the banners when it starts.
-    if (newInvite?.token) {
-      const inviteUrl = `${window.location.origin}${window.location.pathname}?invite=${newInvite.token}`;
-      setInfo(`Invite link created: ${inviteUrl}`);
-    }
+    await loadTripData(selectedTripId, 'Invitation created. Copy the link from Active invites.');
     return true;
   }
 
@@ -1253,8 +1257,7 @@ export default function App() {
     }
 
     await loadHomeData();
-    await loadTripData(activeTripId);
-    setInfo('Member access removed.');
+    await loadTripData(activeTripId, 'Member access removed.');
   }
 
   /**
@@ -1287,7 +1290,7 @@ export default function App() {
       return;
     }
 
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Role updated.');
   }
 
   /*
@@ -1350,8 +1353,8 @@ export default function App() {
           </div>
         ) : null}
         {authLoading ? <div className="card"><p>Checking authentication...</p></div> : null}
-        {info ? <div className="info-banner">{info}</div> : null}
-        {error ? <div className="error-banner">{error}</div> : null}
+        {info && !error ? <div className="info-banner feedback" role="status">{info}</div> : null}
+        {error ? <div className="error-banner feedback" role="alert">{error}</div> : null}
         {loading ? <div className="card"><p>Loading trip data...</p></div> : (
           isGroupView ? (
             <>
@@ -1359,7 +1362,7 @@ export default function App() {
                 tripName={selectedTrip?.name || 'Trip group'}
                 totalSpent={totalSpent}
                 role={currentRole}
-                onBack={() => { setInfo(''); loadHomeData(); }}
+                onBack={() => loadHomeData()}
                 onDownloadDetailedCsv={handleDownloadDetailedCsv}
                 onDownloadSummaryCsv={handleDownloadSummaryCsv}
                 onExportPdf={handleExportPdf}

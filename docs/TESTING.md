@@ -43,7 +43,7 @@ On later visits start Docker, run `supabase start` and `npm.cmd run test:all`. R
 | `npm run test:e2e` | All normal Gherkin scenarios, including @api and @visual. |
 | `npm run test:regression` | Unit, database and normal Gherkin suites in order. |
 | `npm run test:all` | Regression followed by the normal production build. Stops on failure. |
-| `npm run test:known` | Separate failing acceptance examples for outstanding work. Expect a nonzero exit while defects remain. |
+| `npm run test:known` | Optional outstanding examples. Zero scenarios are expected after Batch 3. |
 | `npm run test:report` | Serve the latest normal HTML report on loopback. Append `-- known` for the known-defect report. |
 
 Run test:db first after a schema change or fresh stack when using a focused command. Browser and REST suites require the local Auth, REST, database and Mailpit endpoints. Run one process per checkout at a time. Each normal run replaces the previous normal report. Refresh the open viewer after the run to load the new HTML.
@@ -54,6 +54,7 @@ npm.cmd run test:e2e -- --tags '@batch1'
 npm.cmd run test:e2e -- --tags '@auth or @exports'
 npm.cmd run test:e2e -- --name 'Revocation takes effect'
 npm.cmd run test:e2e -- --tags '@batch2 or @exports'
+npm.cmd run test:e2e -- --tags '@batch3'
 ```
 
 Check the scenario count and failures in the output. A typo in a filter can select zero scenarios. Cucumber uses one worker and no retries. There is no automatic retry masking an intermittent failure.
@@ -117,7 +118,7 @@ The original checks now span multiple layers. Keep these references current as s
 | --- | --- |
 | 1–5 · Returning sign-in, create group, invite, join, privacy | invitations.feature covers Mailpit sign-in, owner creation, wrong account, correct account, duplicate use, hidden email/token and logout. SQL checks expired and revoked tokens. |
 | 6–7 · Isolation and names | access.feature and privacy.sql check role-scoped reads and invisible ledgers. invitations.feature changes the name in the group. participants.feature checks a home-page save across two trips. |
-| 8–12 · Expense lifecycle and settlement | ledger.feature checks adding, creator vs owner controls, edit, delete, custom split rejection and correction, balances across accounts and one settlement. ledger.sql tests failed writes and stale balances. |
+| 8–12 · Expense lifecycle and settlement | ledger.feature checks adding, creator vs owner controls, edit, delete, custom split rejection and correction, balances across accounts and one settlement. feedback.feature checks rejected adds and edits, focus and recovery. ledger.sql tests failed writes and stale balances. |
 | 13–16 · Roles and invitations | access.feature checks promotion and REST denials. access.sql covers co-owners, peer admins, last owner, owner-only invitations and old links. invitations.feature checks mismatched email, replay and existing memberships. |
 | 17–19 · Removal and revocation | access.feature leaves a second account open, removes it, dispatches focus, and verifies the notice, empty home page and denied REST reads and writes. The SQL suite independently checks permission enforcement. |
 | 20 · Former participant in new expenses | participants.feature covers removal with and without history, settling a former member and rejoining. participants.sql checks stale writes, guest eligibility, collisions and archived names. |
@@ -130,13 +131,15 @@ Three previously failing examples now run in [participants.feature](../tests/e2e
 
 The export smoke scenario uses INR 10,000 and INR 6,000 in expenses and a transfer of INR 2,000. Each person has an INR 8,000 share and zero net. Compare the individual spending and transfer columns in the summary CSV and the PDF source table. The PDF binary checks only confirm an image-based document. Review page breaks separately.
 
+### Batch 3 regression checks
+
+[feedback.feature](../tests/e2e/features/feedback.feature) promotes the missing-description example into normal regression. It counts POST requests to the save RPC, checks that whitespace fails, verifies focus and preserved data, and confirms one trimmed entry after correction. A second scenario checks simultaneous errors and an invalid edit against the stored ledger. The manual split scenario in ledger.feature checks the inline total error. Unit cases cover missing or stale payers, precision, explicit zero shares and exact sums.
+
+The navigation scenarios check the owner's list before and after another account accepts an invitation, and the member's list after a settlement. Existing access tests also check promotion, removal, lost access, archive and restore messages. Group notices expire after eight seconds. Assert them immediately after the action. No test depends on waiting for that timeout.
+
 ### Known defects
 
-Run `npm.cmd run test:known` separately. The tests assert the **desired** result and fail on the known problems. They are excluded by the normal profile and never counted as passes.
-
-| Batch | Current failing example |
-| --- | --- |
-| 3 | Blank description silently blocks a save |
+There are no remaining scenarios tagged @known after Batch 3. Running `npm.cmd run test:known` now selects zero scenarios. This count covers tracked examples only. For a new reproducible defect, add an @known scenario with the desired outcome and verify the assertion fails for the expected reason.
 
 When a defect is fixed, move its scenario out of the feature tagged @known into the relevant normal feature. Preserve the assertions, relocate step definitions as appropriate, run the focused profile and full regression, then update this table. Check that a failure is the expected assertion, not a broken fixture.
 

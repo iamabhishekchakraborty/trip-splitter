@@ -48,6 +48,7 @@ export default function MembersPanel({ members, onAddMember, canManageMembers })
       {!members.length ? <p className="muted">No members yet.</p> : null}
       {canManageMembers && <form className="inline-form" onSubmit={handleSubmit}>
         <input
+          required pattern=".*\S.*" title="Enter a member name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Add member name"
