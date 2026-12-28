@@ -68,6 +68,7 @@ export default function AuthPanel({ session, profile, onSendOtp, onLogout, onUpd
             <label>
               <span>Display name</span>
               <input
+                required pattern=".*\S.*" title="Enter a display name" maxLength={80}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Your name"
@@ -98,6 +99,7 @@ export default function AuthPanel({ session, profile, onSendOtp, onLogout, onUpd
           <label>
             <span>Display name</span>
             <input
+              required pattern=".*\S.*" title="Enter a display name" maxLength={80}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="Your name"
@@ -118,7 +120,7 @@ export default function AuthPanel({ session, profile, onSendOtp, onLogout, onUpd
       </div>
       <form className="inline-form" onSubmit={handleSubmit}>
         <input
-          type="email"
+          type="email" required
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="you@example.com"

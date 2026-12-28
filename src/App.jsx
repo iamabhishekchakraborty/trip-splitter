@@ -1,3 +1,4 @@
+import { formatAmount, localDateStamp } from './lib/format';
 /**
  * Application root - and the app's single "controller".
  *
@@ -61,24 +62,6 @@ import {
 } from './lib/localStore';
 
 /**
- * Last-resort display name: the part of `email` before the `@`, or
- * `'User'` if there is no email (or nothing before the `@`). Used when
- * no profile `display_name` is available - for example the profile
- * could not be loaded, or the database predates the `display_name`
- * column. This is a simplified client-side version of the server's
- * `preferred_display_name`, which also considers the auth metadata
- * name before falling back to the email.
- *
- * @param {string} [email]
- * @returns {string}
- */
-function fallbackDisplayName(email) {
-  if (!email) return 'User';
-  const [name] = email.split('@');
-  return name || 'User';
-}
-
-/**
  * Detects the "column user_profiles.display_name does not exist" error,
  * which means the database schema is older than this code.
  *
@@ -102,27 +85,6 @@ function isMissingDisplayNameColumnError(errorLike) {
 function isSchemaCacheError(errorLike) {
   const message = typeof errorLike === 'string' ? errorLike : errorLike?.message || '';
   return message.includes('schema cache');
-}
-
-/**
- * Detects a "column does not exist" error for one specific column, in
- * either of the two wordings Postgres produces (`column t.c does not
- * exist` and `column "c" of relation "t" does not exist`).
- *
- * It does not match PostgREST's "Could not find the 'c' column of 't'
- * in the schema cache" wording - that case is covered by
- * {@link isSchemaCacheError}.
- *
- * @param {string|{message?: string}|null|undefined} errorLike
- * @param {string} tableName
- * @param {string} columnName
- * @returns {boolean}
- */
-function isMissingColumnError(errorLike, tableName, columnName) {
-  const message = typeof errorLike === 'string' ? errorLike : errorLike?.message || '';
-  const one = `column ${tableName}.${columnName} does not exist`;
-  const two = `column "${columnName}" of relation "${tableName}" does not exist`;
-  return message.includes(one) || message.includes(two);
 }
 
 /**
@@ -200,21 +162,6 @@ function getFriendlyErrorMessage(errorLike) {
 }
 
 /**
- * Today's date as `YYYY-MM-DD` in the user's local time zone - the same value
- * `ExpenseForm` uses for its default date. (`new Date().toISOString()` would
- * give the UTC date instead, which is a day behind for a few hours after local
- * midnight in time zones ahead of UTC, such as India.)
- *
- * @returns {string}
- */
-function getLocalDateString() {
-  const today = new Date();
-  const month = String(today.getMonth() + 1).padStart(2, '0');
-  const day = String(today.getDate()).padStart(2, '0');
-  return `${today.getFullYear()}-${month}-${day}`;
-}
-
-/**
  * Root component. Takes no props. Renders the page shell (header and
  * banners) and, once data has loaded, either the home view or the open
  * group.
@@ -231,12 +178,13 @@ export default function App() {
    * - selectedTrip / members / expenses: the open trip's data. Each
    *   expense has its `splits` attached.
    * - groupMemberships: who can sign in to the open trip, enriched with
-   *   profile name and email.
+   *   the trip-specific participant name.
    * - groupInvites / groupPastInvites: active vs used-or-expired
    *   invitations, loaded by two separate queries.
    * - membershipByTrip: { tripId: role } for the signed-in user across
    *   all their trips.
    */
+  const signOutNotice = useRef('');
   const loadSequence = useRef(0);
   const pendingCreate = useRef(null);
   const pendingInvite = useRef(null);
@@ -257,7 +205,7 @@ export default function App() {
    * - session: the Supabase auth session, or null when signed out. Always
    *   null in local mode.
    * - currentProfile: the signed-in user's profile ({ user_id, email,
-   *   display_name }), or null. A fallback built from the email is used
+   *   display_name }), or null. A neutral fallback is used
    *   when the real profile cannot be loaded.
    * - loading: true while home or trip data is being fetched (starts
    *   true). While it is true the page shows "Loading trip data..."
@@ -267,7 +215,7 @@ export default function App() {
    * - pdfExporting: true while a PDF report is being generated; disables
    *   the PDF button.
    * - error / info: banner texts ('' means no banner). Handlers set them;
-   *   loadHomeData clears error, and loadTripData clears both.
+   *   navigation clears both unless the destination receives a notice.
    */
   const [session, setSession] = useState(null);
   const [currentProfile, setCurrentProfile] = useState(null);
@@ -279,8 +227,7 @@ export default function App() {
   /*
    * Mode and permission flags, derived on every render.
    * currentRole is the signed-in user's role in the open trip, or ''
-   * when they are not a member (for example while viewing an unclaimed
-   * legacy trip). In local mode there are no accounts or roles, so every
+   * when no trip is open. In local mode there are no accounts or roles, so every
    * capability flag is true.
    * - isAdmin: owner or admin. isOwner: owner only.
    * - canAddExpenses: any member, whatever their role.
@@ -292,10 +239,18 @@ export default function App() {
   const isLocalMode = !hasSupabaseConfig;
   const isGroupView = Boolean(selectedTripId);
 
+  // Leave recovery instructions and home notices visible. Expire only trip confirmations.
+  useEffect(() => {
+    if (!selectedTripId || !info || pdfExporting) return;
+    const timeout = window.setTimeout(() => setInfo(''), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [selectedTripId, info, pdfExporting]);
+
   const currentRole = membershipByTrip[selectedTripId] || '';
   const isAdmin = isLocalMode || currentRole === 'owner' || currentRole === 'admin';
   const isOwner = isLocalMode || currentRole === 'owner';
-  const canAddExpenses = isLocalMode || Boolean(currentRole);
+  const archived = Boolean(selectedTrip?.archived_at);
+  const canAddExpenses = !archived && (isLocalMode || Boolean(currentRole));
   const canCreateTrips = isLocalMode || Boolean(session?.user);
 
   /**
@@ -315,10 +270,11 @@ export default function App() {
     setGroupPastInvites([]);
   }
 
-  async function loadHomeData() {
+  async function loadHomeData(notice = '') {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
+    setInfo('');
     clearTripState();
     try {
       let rows = [];
@@ -330,6 +286,7 @@ export default function App() {
       }
       if (sequence !== loadSequence.current) return;
       setTrips(rows);
+      setInfo(notice);
       setMembershipByTrip(Object.fromEntries(rows.map(trip => [trip.id, trip.accessRole])));
     } catch (err) {
       if (sequence === loadSequence.current) {
@@ -348,8 +305,8 @@ export default function App() {
    * Reads `user_profiles`; if the database predates the `display_name`
    * column it retries without it. The resulting `display_name` is always
    * filled: when it is empty, or no profile row exists, it falls back to
-   * the part of the email before the `@`. A schema-cache error becomes a
-   * soft info message and the email-based fallback profile is used; any
+   * a neutral member label. A schema-cache error becomes a
+   * soft info message and a neutral fallback profile is used; any
    * other error becomes an error banner and leaves the current profile
    * unchanged.
    *
@@ -362,6 +319,7 @@ export default function App() {
       return;
     }
 
+    const defaultName = 'Member ' + activeSession.user.id.slice(0, 6);
     let profile = null;
     let profileError = null;
 
@@ -390,10 +348,10 @@ export default function App() {
         setCurrentProfile({
           user_id: activeSession.user.id,
           email: activeSession.user.email || '',
-          display_name: fallbackDisplayName(activeSession.user.email || '')
+          display_name: defaultName
         });
         setInfo(
-          "Profile details are temporarily using email fallback because Supabase schema cache is still refreshing."
+          "Using a temporary display name while profile details load."
         );
         return;
       }
@@ -406,18 +364,18 @@ export default function App() {
       setCurrentProfile({
         user_id: activeSession.user.id,
         email: activeSession.user.email || '',
-        display_name: fallbackDisplayName(activeSession.user.email || '')
+        display_name: defaultName
       });
       return;
     }
 
     setCurrentProfile({
       ...profile,
-      display_name: profile.display_name || fallbackDisplayName(profile.email || activeSession.user.email || '')
+      display_name: profile.display_name || defaultName
     });
   }
 
-  async function loadTripData(tripId) {
+  async function loadTripData(tripId, notice = '') {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
@@ -432,17 +390,22 @@ export default function App() {
         const fetchLedger = async () => (await supabase.rpc('trip_ledger', { p_trip_id: tripId }).throwOnError()).data;
         ledger = await fetchLedger();
         const role = ledger?.memberships.find(m => m.user_id === session?.user?.id)?.role;
-        if (role && !ledger.members.some(m => m.user_id === session.user.id)) {
+        if (!role) {
+          if (sequence === loadSequence.current) {
+            await loadHomeData('You no longer have access to this group.');
+          }
+          return;
+        }
+        if (!ledger.trip.archived_at && !ledger.members.some(m => m.user_id === session.user.id)) {
           await supabase.rpc('ensure_trip_member_record', { p_trip_id: tripId }).throwOnError();
           ledger = await fetchLedger();
         }
-        if (role === 'owner' || role === 'admin') {
-          const invites = () => supabase.from('trip_invitations').select('*').eq('trip_id', tripId)
-            .is('revoked_at', null).order('created_at', { ascending: false });
-          const now = new Date().toISOString();
+        if (!ledger.trip.archived_at && (role === 'owner' || role === 'admin')) {
           const [active, past] = await Promise.all([
-            invites().is('accepted_at', null).gt('expires_at', now).throwOnError(),
-            invites().or('accepted_at.not.is.null,expires_at.lte.' + now).limit(5).throwOnError()
+            supabase.from('trip_invitations').select('id,token,role,invited_email,expires_at')
+              .is('accepted_at', null).is('revoked_at', null)
+              .eq('trip_id', tripId).order('created_at', { ascending: false }).throwOnError(),
+            supabase.rpc('trip_invitation_history', { p_trip_id: tripId }).throwOnError()
           ]);
           activeInvites = active.data;
           pastInvites = past.data;
@@ -454,6 +417,7 @@ export default function App() {
       const memberships = ledger.memberships || [];
       const role = isLocalMode ? 'owner' : memberships.find(m => m.user_id === session?.user?.id)?.role;
       setMembershipByTrip(current => ({ ...current, [tripId]: role }));
+      setInfo(notice);
       setSelectedTripId(tripId);
       setSelectedTrip(ledger.trip);
       setMembers(ledger.members);
@@ -522,8 +486,49 @@ export default function App() {
    */
   useEffect(() => {
     if (isLocalMode) return;
-    loadHomeData();
+    loadHomeData(session?.user ? '' : signOutNotice.current);
+    signOutNotice.current = '';
   }, [isLocalMode, session?.user?.id]);
+
+  // Recheck only the caller's membership and archive state. Avoid reloading
+  // an unchanged ledger, which would discard unsaved expense form values.
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (isLocalMode || !selectedTripId || !userId || loading) return;
+    const controller = new AbortController();
+    const sequence = loadSequence.current;
+    let checking = false;
+    async function checkAccess() {
+      if (document.hidden || checking || controller.signal.aborted) return;
+      checking = true;
+      const { data, error: checkError } = await supabase.from('trips')
+        .select('archived_at,trip_memberships!inner(role)')
+        .eq('id', selectedTripId)
+        .eq('trip_memberships.user_id', userId)
+        .abortSignal(controller.signal)
+        .maybeSingle();
+      checking = false;
+      // A failed connection says nothing about the user's permissions.
+      if (checkError || controller.signal.aborted || sequence !== loadSequence.current) return;
+      if (!data) {
+        await loadHomeData('You no longer have access to this group.');
+      } else if (data.trip_memberships[0]?.role !== currentRole || Boolean(data.archived_at) !== archived) {
+        await loadTripData(selectedTripId);
+      }
+    }
+    if (error) checkAccess();
+    const timer = window.setInterval(checkAccess, 30000);
+    document.addEventListener('visibilitychange', checkAccess);
+    window.addEventListener('focus', checkAccess);
+    window.addEventListener('online', checkAccess);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkAccess);
+      window.removeEventListener('focus', checkAccess);
+      window.removeEventListener('online', checkAccess);
+    };
+  }, [isLocalMode, selectedTripId, session?.user?.id, currentRole, archived, loading, error]);
 
   /*
    * Supabase mode: load the profile whenever the signed-in user changes.
@@ -594,80 +599,18 @@ export default function App() {
     if (isLocalMode) return;
     setError('');
     setInfo('');
+    signOutNotice.current = 'Signed out successfully.';
     const { error: logoutError } = await supabase.auth.signOut();
     if (logoutError) {
+      signOutNotice.current = '';
       setError(getFriendlyErrorMessage(logoutError));
       return;
     }
-    setInfo('Signed out successfully.');
     clearTripState();
     setCurrentProfile(null);
   }
 
-  /**
-   * Renames the signed-in user's member row in the open trip to
-   * `displayName`, then reloads that trip so the UI shows it. Does
-   * nothing if no trip is open or nobody is signed in. Despite its name
-   * it only updates (the user's rows in other trips keep their old
-   * names); the one insert is a legacy path for databases without
-   * `members.user_id`.
-   *
-   * If the user has no member row in this trip, the update matches
-   * nothing and nothing happens. Member names are unique within a trip,
-   * so renaming to a name another member already uses fails: the
-   * database error is shown in the error banner while the profile name,
-   * saved just before, stays changed.
-   *
-   * @param {string} displayName
-   * @returns {Promise<void>}
-   */
-  async function tryUpsertMemberNameForCurrentTrip(displayName) {
-    if (!selectedTripId || !session?.user?.id) return;
-
-    const { error: memberUpdateError } = await supabase
-      .from('members')
-      .update({ name: displayName })
-      .eq('trip_id', selectedTripId)
-      .eq('user_id', session.user.id);
-
-    if (memberUpdateError) {
-      if (isMissingColumnError(memberUpdateError, 'members', 'user_id')) {
-        const { error: legacyInsertError } = await supabase
-          .from('members')
-          .insert({
-            trip_id: selectedTripId,
-            name: displayName
-          });
-
-        if (legacyInsertError && legacyInsertError.code !== '23505') {
-          setError(getFriendlyErrorMessage(legacyInsertError));
-          return;
-        }
-      } else {
-        setError(getFriendlyErrorMessage(memberUpdateError));
-        return;
-      }
-    }
-
-    await loadTripData(selectedTripId);
-  }
-
-  /**
-   * Saves a new display name. Does nothing in local mode or when signed
-   * out.
-   *
-   * Saves to the profile through the `update_my_display_name` RPC and
-   * refreshes `currentProfile`. If the database refuses with an
-   * access-rule error (`42501` on `user_profiles`), the name is still
-   * used for this session and an info message says it could not be saved
-   * globally; any other error stops here with an error banner. If a trip
-   * is open, the user's member row in that trip is renamed too
-   * (`tryUpsertMemberNameForCurrentTrip`); their rows in other trips are
-   * not.
-   *
-   * @param {string} displayName
-   * @returns {Promise<void>}
-   */
+  // One transaction updates the account and every active trip.
   async function handleUpdateDisplayName(displayName) {
     if (isLocalMode || !session?.user) return;
 
@@ -676,35 +619,14 @@ export default function App() {
       .single();
 
     if (profileError) {
-      const profileMessage = getFriendlyErrorMessage(profileError);
-      if (
-        profileError.code === '42501' &&
-        (profileMessage.includes('user_profiles') || profileMessage.toLowerCase().includes('row-level security'))
-      ) {
-        setInfo(
-          'Display name could not be saved to global profile due to current DB policy state. It will still be used in this session/group.'
-        );
-        setCurrentProfile((current) => ({
-          user_id: session.user.id,
-          email: current?.email || session.user.email || '',
-          display_name: displayName
-        }));
-      } else {
-        setError(profileMessage);
-        return;
-      }
+      setError(getFriendlyErrorMessage(profileError));
+      return;
     }
-
-    if (profile) {
-      setCurrentProfile({
-        user_id: session.user.id,
-        email: profile.email || session.user.email || '',
-        display_name: profile.display_name || displayName
-      });
-    }
-
-    if (selectedTripId) {
-      await tryUpsertMemberNameForCurrentTrip(displayName);
+    setCurrentProfile(profile);
+    if (selectedTripId && !archived) await loadTripData(selectedTripId, 'Display name saved.');
+    else {
+      setError('');
+      setInfo('Display name saved.');
     }
   }
 
@@ -760,46 +682,13 @@ export default function App() {
     }
 
     await loadHomeData();
-    await loadTripData(trip.id, { ...trip, accessRole: 'owner' });
-    // Set after the reloads: loadTripData clears the banners when it starts.
-    setInfo('Group created. You are the owner.');
+    await loadTripData(trip.id, 'Group created. You are the owner.');
     return true;
   }
 
   /**
-   * Claims an unclaimed (legacy) trip for the signed-in user through the
-   * `claim_unowned_trip` RPC, which makes them the owner. Does nothing in
-   * local mode and needs a sign-in. On success it shows an info message
-   * and refreshes the home list; the trip is not opened.
-   *
-   * @param {string} tripId
-   * @returns {Promise<void>}
-   */
-  async function handleClaimTrip(tripId) {
-    if (isLocalMode) return;
-    if (!session?.user) {
-      setError('Sign in before claiming a group.');
-      return;
-    }
-
-    setError('');
-    setInfo('');
-    const { error: claimError } = await supabase.rpc('claim_unowned_trip', {
-      p_trip_id: tripId
-    });
-
-    if (claimError) {
-      setError(getFriendlyErrorMessage(claimError));
-      return;
-    }
-
-    setInfo('Group claimed successfully.');
-    await loadHomeData();
-  }
-
-  /**
    * Archives or restores a trip through the `set_trip_archived` RPC
-   * (admin/owner only - enforced by the database). Does nothing in local
+   * (owner only - enforced by the database). Does nothing in local
    * mode, which has no archiving. Shows an info message and refreshes
    * the home list, which also closes the trip if it was open. It takes
    * any trip id, so it serves both the group header's Archive button and
@@ -824,8 +713,7 @@ export default function App() {
       return;
     }
 
-    setInfo(archived ? 'Group archived. It is now hidden from the active list.' : 'Group restored to active list.');
-    await loadHomeData();
+    await loadHomeData(archived ? 'Group archived. It is now hidden from the active list.' : 'Group restored to active list.');
   }
 
   /**
@@ -838,7 +726,7 @@ export default function App() {
   async function handleArchiveCurrentTrip() {
     if (!selectedTripId) return;
     const confirmed = window.confirm(
-      `Archive "${selectedTrip?.name || 'this group'}"?\n\nIt will be hidden from your active groups list. You can restore it anytime from "Archived groups" on the home screen.`
+      `Archive "${selectedTrip?.name || 'this group'}"?\n\nEveryone can still view and export this group. Changes will be locked until an owner restores it.`
     );
     if (!confirmed) return;
     await handleSetTripArchived(selectedTripId, true);
@@ -908,14 +796,12 @@ export default function App() {
       // The database refuses when the user is already in the group (and leaves the invitation
       // unused), so accepting a link can never change an existing member's role.
       if (msg.includes('already a member')) {
-        setInfo('You are already a member of that group - open it from your list. The invitation was not used.');
-        await loadHomeData();
+        await loadHomeData('You are already a member of that group - open it from your list. The invitation was not used.');
         return true;
       }
       // Already used, either by this user earlier or by someone else.
       if (msg.includes('already used') || msg.includes('already accepted')) {
-        setInfo('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
-        await loadHomeData();
+        await loadHomeData('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
         return true;
       }
       setError(getFriendlyErrorMessage(inviteError));
@@ -923,9 +809,8 @@ export default function App() {
     }
 
     await loadHomeData();
-    if (tripId) await loadTripData(tripId);
-    // Set after the reloads: loadTripData clears the banners when it starts.
-    setInfo('Invitation accepted.');
+    if (tripId) await loadTripData(tripId, 'Invitation accepted.');
+    else setInfo('Invitation accepted.');
     return true;
   }
 
@@ -960,7 +845,7 @@ export default function App() {
     if (isLocalMode) {
       try {
         addLocalMember(selectedTripId, name);
-        await loadTripData(selectedTripId);
+        await loadTripData(selectedTripId, 'Guest added.');
         return true;
       } catch (localError) {
         setError(localError.message);
@@ -973,7 +858,7 @@ export default function App() {
       setError(getFriendlyErrorMessage(memberError));
       return false;
     }
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Guest added.');
     return true;
   }
 
@@ -1023,6 +908,8 @@ export default function App() {
   async function runWrite(action) {
     if (writeInFlight.current) return false;
     writeInFlight.current = true;
+    setInfo('');
+    setError('');
     setSaving(true);
     try {
       if (isLocalMode && navigator.locks) return await navigator.locks.request('trip-splitter:data', action);
@@ -1058,7 +945,7 @@ export default function App() {
     }
 
     try {
-      validateExpense(payload, members);
+      validateExpense(payload, activeMembers);
     } catch (err) {
       setError(err.message);
       return false;
@@ -1071,13 +958,13 @@ export default function App() {
 
     if (isLocalMode) {
       addLocalExpense(selectedTripId, payload);
-      await loadTripData(selectedTripId);
+      await loadTripData(selectedTripId, 'Expense saved.');
       return true;
     }
 
     const didSave = await saveExpenseWithRpc(payload);
     if (!didSave) return false;
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Expense saved.');
     return true;
   }
 
@@ -1091,7 +978,7 @@ export default function App() {
    * afterwards.
    *
    * The expense is dated with the user's local date
-   * (`getLocalDateString`). The "Settlement recorded." message is set
+   * (`localDateStamp`). The "Settlement recorded." message is set
    * after the trip reload, because the reload clears the banners.
    *
    * @param {{from: string, to: string, fromId: string, toId: string, amount: number}} settlement - One item of the suggested-transfers list (`simplifySettlements`).
@@ -1114,7 +1001,7 @@ export default function App() {
     }
 
     const confirmed = window.confirm(
-      `Record that ${settlement.from} paid ${settlement.to} INR ${settlement.amount.toFixed(2)}?\n\nThis will be added as a settlement entry and the balances will update accordingly.`
+      `Record that ${settlement.from} paid ${settlement.to} INR ${formatAmount(settlement.amount)}?\n\nThis will be added as a settlement entry and the balances will update accordingly.`
     );
     if (!confirmed) return;
 
@@ -1123,7 +1010,7 @@ export default function App() {
       amount: settlement.amount,
       paid_by: settlement.fromId,
       split_type: 'manual',
-      expense_date: getLocalDateString(),
+      expense_date: localDateStamp(),
       is_settlement: true,
       expected_version: selectedTrip.ledger_version || 0,
       splits: [{ member_id: settlement.toId, share_amount: settlement.amount }]
@@ -1131,16 +1018,13 @@ export default function App() {
 
     if (isLocalMode) {
       addLocalExpense(selectedTripId, payload);
-      await loadTripData(selectedTripId);
-      setInfo('Settlement recorded.');
+      await loadTripData(selectedTripId, 'Settlement recorded.');
       return;
     }
 
     const didSave = await saveExpenseWithRpc(payload);
     if (!didSave) return;
-    await loadTripData(selectedTripId);
-    // Set after the reload: loadTripData clears the banners when it starts.
-    setInfo('Settlement recorded.');
+    await loadTripData(selectedTripId, 'Settlement recorded.');
   }
 
   /**
@@ -1169,13 +1053,13 @@ export default function App() {
 
     if (isLocalMode) {
       updateLocalExpense(selectedTripId, expenseId, payload);
-      await loadTripData(selectedTripId);
+      await loadTripData(selectedTripId, 'Changes saved.');
       return true;
     }
 
     const didSave = await saveExpenseWithRpc(payload, expenseId);
     if (!didSave) return false;
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Changes saved.');
     return true;
   }
 
@@ -1195,7 +1079,7 @@ export default function App() {
 
     if (isLocalMode) {
       deleteLocalExpense(selectedTripId, expenseId);
-      await loadTripData(selectedTripId);
+      await loadTripData(selectedTripId, 'Entry deleted.');
       return;
     }
 
@@ -1206,7 +1090,7 @@ export default function App() {
       setError(getFriendlyErrorMessage(deleteError));
       return;
     }
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Entry deleted.');
   }
 
   /**
@@ -1269,6 +1153,7 @@ export default function App() {
     }
 
     setPdfExporting(true);
+    const sequence = loadSequence.current;
     setInfo('Generating PDF, please wait...');
     try {
       await exportTripReportPdf({
@@ -1279,9 +1164,12 @@ export default function App() {
         expenses,
         members
       });
-      setInfo('PDF downloaded successfully.');
+      if (sequence === loadSequence.current) setInfo('PDF downloaded successfully.');
     } catch (err) {
-      setError('Failed to generate PDF. Please try again.');
+      if (sequence === loadSequence.current) {
+        setInfo('');
+        setError('Failed to generate PDF. Please try again.');
+      }
     } finally {
       setPdfExporting(false);
     }
@@ -1295,9 +1183,7 @@ export default function App() {
    * RPC enforces it too). The invitation expires after 7 days, the RPC's
    * default.
    *
-   * After the reload it shows an info message carrying the new link (set
-   * afterwards because the reload clears the banners); the link is also
-   * in the Active invites list. Resolves `true` if the invitation was
+   * The link appears only in Active invites. Resolves `true` if the invitation was
    * created and `false` if not (an error banner is set), so the invite
    * form can keep what was typed.
    *
@@ -1312,7 +1198,7 @@ export default function App() {
     }
 
     setError('');
-    const { data: newInvite, error: inviteError } = await supabase.rpc('create_trip_invitation', {
+    const { error: inviteError } = await supabase.rpc('create_trip_invitation', {
       p_trip_id: selectedTripId,
       p_invited_email: invited_email,
       p_role: role
@@ -1323,13 +1209,7 @@ export default function App() {
       return false;
     }
 
-    await loadTripData(selectedTripId);
-
-    // Set after the reload: loadTripData clears the banners when it starts.
-    if (newInvite?.token) {
-      const inviteUrl = `${window.location.origin}${window.location.pathname}?invite=${newInvite.token}`;
-      setInfo(`Invite link created: ${inviteUrl}`);
-    }
+    await loadTripData(selectedTripId, 'Invitation created. Copy the link from Active invites.');
     return true;
   }
 
@@ -1363,7 +1243,7 @@ export default function App() {
     }
 
     await loadHomeData();
-    await loadTripData(activeTripId);
+    await loadTripData(activeTripId, 'Member access removed.');
   }
 
   /**
@@ -1396,30 +1276,23 @@ export default function App() {
       return;
     }
 
-    await loadTripData(selectedTripId);
+    await loadTripData(selectedTripId, 'Role updated.');
   }
 
   /*
    * Derived values, recomputed only when their inputs change.
-   * - memberSummary: each member's paid / share / net (lib/balances.js).
-   *   Settlement expenses are included, because they are real payments.
-   * - balances: an unchanged copy of memberSummary; the extra step has
-   *   no effect.
-   * - settlements: the *suggested* transfers that would settle the
-   *   group, computed from balances. These are not the recorded
-   *   settlement expenses.
+   * - activeMembers: current accounts and guests for new expenses.
+   * - memberSummary: spending and transfers, including former participants with history.
+   * - settlements: suggested payments calculated from the remaining balances.
    * - totalSpent: the sum of real expenses; settlement entries are
    *   excluded.
    * - memberMap: a { memberId: name } lookup for ExpensesList.
    * - headerAccountSlot: the compact account panel for the header; only
    *   present when signed in (Supabase mode).
    */
+  const activeMembers = useMemo(() => members.filter(m => m.active !== false), [members]);
   const memberSummary = useMemo(() => computeMemberSummary(members, expenses), [members, expenses]);
-  const balances = useMemo(
-    () => memberSummary.map((member) => ({ ...member, balance: member.balance })),
-    [memberSummary]
-  );
-  const settlements = useMemo(() => simplifySettlements(balances), [balances]);
+  const settlements = useMemo(() => simplifySettlements(memberSummary), [memberSummary]);
   // Settlement rows are transfers between members, not spending - exclude them from the total.
   const totalSpent = useMemo(
     () => expenses.filter((item) => !item.is_settlement).reduce((sum, item) => sum + Number(item.amount || 0), 0),
@@ -1443,9 +1316,7 @@ export default function App() {
    * authentication...", then the info and error banners; and finally the
    * content.
    * While `loading` is true the content is a loading card. Otherwise:
-   * - Group view (a trip is open): group header; an "unclaimed" notice
-   *   when the trip has no owner (Supabase mode, user has no role);
-   *   members and the add-expense form; the access panel (Supabase mode,
+   * - Group view (a trip is open): group header; members and the add-expense form; the access panel (Supabase mode,
    *   user is a member); balances; expense history.
    * - Home view: the invitation box (Supabase mode) and the trip list.
    */
@@ -1468,16 +1339,17 @@ export default function App() {
           </div>
         ) : null}
         {authLoading ? <div className="card"><p>Checking authentication...</p></div> : null}
-        {info ? <div className="info-banner">{info}</div> : null}
-        {error ? <div className="error-banner">{error}</div> : null}
+        {info && !error ? <div className="info-banner feedback" role="status">{info}</div> : null}
+        {error ? <div className="error-banner feedback" role="alert">{error}</div> : null}
         {loading ? <div className="card"><p>Loading trip data...</p></div> : (
           isGroupView ? (
             <>
               <GroupHeader
+                archived={archived}
                 tripName={selectedTrip?.name || 'Trip group'}
                 totalSpent={totalSpent}
                 role={currentRole}
-                onBack={loadHomeData}
+                onBack={() => loadHomeData()}
                 onDownloadDetailedCsv={handleDownloadDetailedCsv}
                 onDownloadSummaryCsv={handleDownloadSummaryCsv}
                 onExportPdf={handleExportPdf}
@@ -1486,42 +1358,48 @@ export default function App() {
                 canExportPdf={(memberSummary.length > 0 || expenses.length > 0) && !pdfExporting}
                 pdfExporting={pdfExporting}
                 onArchive={handleArchiveCurrentTrip}
-                canArchive={!isLocalMode && isAdmin}
+                canArchive={!isLocalMode && isOwner && !archived}
               />
-              {!isLocalMode && !currentRole ? (
-                <div className="info-banner">
-                  This trip is unclaimed. Go back to groups and click <strong>Claim ownership</strong> to manage access.
+              {archived && (
+                <div className="info-banner" role="status">
+                  This group is archived and read-only. You can still view and export reports.
+                  {isOwner && (
+                    <button className="secondary-button" type="button" onClick={() => handleSetTripArchived(selectedTripId, false)}>
+                      Restore group
+                    </button>
+                  )}
                 </div>
-              ) : null}
-              <section className="grid-panel main-grid">
-                <MembersPanel members={members} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin} />
-                <ExpenseForm members={members} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />
-              </section>
-              {!isLocalMode && currentRole ? (
-                <GroupAccessPanel
-                  session={session}
-                  isOwner={isOwner}
-                  isAdmin={isAdmin}
-                  tripName={selectedTrip?.name || 'Trip group'}
-                  memberships={groupMemberships}
-                  invites={groupInvites}
-                  pastInvites={groupPastInvites}
-                  onCreateInvite={handleCreateInvite}
-                  onRemoveMember={handleRemoveTripMember}
-                  onUpdateRole={handleUpdateRole}
-                />
-              ) : null}
+              )}
+              <div className="main-grid">
+                <MembersPanel members={activeMembers} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin && !archived} />
+                {!archived && <ExpenseForm members={activeMembers} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />}
+                {!isLocalMode && currentRole ? (
+                  <GroupAccessPanel
+                    session={session}
+                    isOwner={isOwner}
+                    isAdmin={isAdmin}
+                    readOnly={archived}
+                    tripName={selectedTrip?.name || 'Trip group'}
+                    memberships={groupMemberships}
+                    invites={groupInvites}
+                    pastInvites={groupPastInvites}
+                    onCreateInvite={handleCreateInvite}
+                    onRemoveMember={handleRemoveTripMember}
+                    onUpdateRole={handleUpdateRole}
+                  />
+                ) : null}
+              </div>
               <BalancesPanel
                 memberSummary={memberSummary}
                 settlements={settlements}
-                onMarkSettled={item => runWrite(() => handleMarkSettled(item))}
+                onMarkSettled={archived ? undefined : item => runWrite(() => handleMarkSettled(item))}
                 canMarkSettled={canAddExpenses && !saving}
               />
               <ExpensesList
                 expenses={expenses}
                 members={members}
                 memberMap={memberMap}
-                canManageExpense={expense => isAdmin || (canAddExpenses && expense.created_by === session?.user?.id)}
+                canManageExpense={expense => canAddExpenses && (isAdmin || expense.created_by === session?.user?.id)}
                 saving={saving}
                 onEditExpense={(id, payload) => runWrite(() => handleEditExpense(id, payload))}
                 onDeleteExpense={id => runWrite(() => handleDeleteExpense(id))}
@@ -1536,7 +1414,6 @@ export default function App() {
                 trips={trips}
                 onAddTrip={name => runWrite(() => handleAddTrip(name))}
                 onOpenTrip={loadTripData}
-                onClaimTrip={handleClaimTrip}
                 onRestoreTrip={isLocalMode ? null : (tripId) => handleSetTripArchived(tripId, false)}
                 canCreateTrips={canCreateTrips}
               />

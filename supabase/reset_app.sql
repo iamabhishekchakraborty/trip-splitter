@@ -10,12 +10,16 @@
 drop trigger if exists on_auth_user_synced on auth.users;
 drop function if exists public.sync_user_profile() cascade;
 
+drop function if exists public.guard_member_write() cascade;
+drop function if exists public.lock_active_trip(uuid);
 drop function if exists public.trip_home_summaries();
+drop function if exists public.trip_invitation_history(uuid);
 drop function if exists public.trip_ledger(uuid);
 drop function if exists public.save_expense_with_splits(uuid, text, numeric, uuid, text, date, jsonb, uuid, boolean, uuid, bigint);
 
 -- Remove app RPC/helper functions
 drop function if exists public.update_my_display_name(text) cascade;
+drop function if exists public.sync_participant_name(uuid, uuid, text) cascade;
 drop function if exists public.ensure_trip_member_record(uuid, uuid) cascade;
 drop function if exists public.preferred_display_name(uuid) cascade;
 drop function if exists public.delete_expense_with_permission(uuid) cascade;

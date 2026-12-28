@@ -16,25 +16,13 @@
  *    switching split type and back does not wipe manually entered
  *    numbers.
  *
- * This component does **not** validate that manual splits sum to the
- * amount before calling `onAddExpense` - that check happens in
- * `App.jsx`'s `handleAddExpense` (and again, authoritatively, in the
- * `save_expense_with_splits` RPC in Supabase mode). A mismatched
- * manual split is only caught after submit, as a `setError` banner
- * elsewhere in the page rather than inline on this form.
+ * Both expense forms validate raw fields before passing the payload to the ledger.
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { useExpenseValidation } from './useExpenseValidation';
 import { buildEqualSplits } from '../lib/balances';
-
-/** Today's date as a `YYYY-MM-DD` string, suitable for an `<input type="date">` value - used both as the initial `expenseDate` and to reset it after a successful submit. */
-function getTodayInputValue() {
-  const today = new Date();
-  const year = today.getFullYear();
-  const month = String(today.getMonth() + 1).padStart(2, '0');
-  const day = String(today.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
+import { localDateStamp } from '../lib/format';
 
 /**
  * @param {Object} props
@@ -45,12 +33,14 @@ function getTodayInputValue() {
 export default function ExpenseForm({ members, onAddExpense, canAddExpenses, saving }) {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
-  const [expenseDate, setExpenseDate] = useState(getTodayInputValue);
+  const [expenseDate, setExpenseDate] = useState(localDateStamp);
   const [paidBy, setPaidBy] = useState('');
   const [splitType, setSplitType] = useState('equal');
   const [selectedMemberIds, setSelectedMemberIds] = useState([]);
   const [manualSplits, setManualSplits] = useState([]);
-  const [formError, setFormError] = useState('');
+  const validation = useExpenseValidation({
+    description, amount, expenseDate, paidBy, members, selectedMemberIds, splitType, manualSplits
+  });
   const memberIds = useMemo(() => members.map((member) => member.id), [members]);
   const selectedMembers = useMemo(
     () => members.filter((member) => selectedMemberIds.includes(member.id)),
@@ -83,7 +73,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
     }));
   }, [splitType, amount, selectedMemberIds]);
 
-    /** Adds or removes `memberId` from `selectedMemberIds`. */
+  /** Adds or removes `memberId` from `selectedMemberIds`. */
   function toggleSplitMember(memberId) {
     setSelectedMemberIds((current) => (
       current.includes(memberId)
@@ -92,36 +82,21 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
     ));
   }
 
-    /** Updates one member's manual split amount, leaving it as the raw (possibly invalid/empty) string from the input until submit, where it is coerced with `Number(... || 0)`. */
   function updateManualShare(memberId, value) {
     setManualSplits((current) => current.map((item) => (
       item.member_id === memberId ? { ...item, share_amount: value } : item
     )));
   }
 
-    /** Validates only what this form can check locally (membership selected, required fields present) and delegates everything else - including the split-sum check - to `onAddExpense`'s caller. See the file header for what is deliberately *not* validated here. */
   async function handleSubmit(e) {
-    e.preventDefault();
-    setFormError('');
-
-    if (!canAddExpenses) {
-      setFormError('Join or claim this group before adding expenses.');
-      return;
-    }
-
-    if (!description || !amount || !expenseDate || !paidBy || !members.length) return;
-
-    if (!selectedMemberIds.length) {
-      setFormError('Select at least one member to split this expense.');
-      return;
-    }
+    if (!validation.validate(e)) return;
 
     const splits = splitType === 'equal'
       ? buildEqualSplits(selectedMemberIds, amount)
       : manualSplits.map((item) => ({ ...item, share_amount: Number(item.share_amount || 0) }));
 
     const saved = await onAddExpense({
-      description,
+      description: description.trim(),
       amount: Number(amount),
       expense_date: expenseDate,
       paid_by: paidBy,
@@ -134,7 +109,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
 
     setDescription('');
     setAmount('');
-    setExpenseDate(getTodayInputValue());
+    setExpenseDate(localDateStamp());
     setSplitType('equal');
     setSelectedMemberIds(memberIds);
   }
@@ -145,7 +120,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
         <p className="eyebrow">Add expense</p>
         <h2>Log a payment</h2>
       </div>
-      <form className="stack" onSubmit={handleSubmit}>
+      <form noValidate className="stack" onSubmit={handleSubmit}>
         {!members.length ? (
           <p className="muted">
             No trip members yet. Add at least one member before logging expenses.
@@ -154,11 +129,12 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
         <label>
           <span>Description</span>
           <input
-            value={description}
+            aria-label="Description" {...validation.field('description')} value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Cab from airport"
             disabled={!canAddExpenses || !members.length}
           />
+          {validation.message('description')}
         </label>
         <div className="split-grid two">
           <label>
@@ -166,37 +142,40 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
             <input
               type="number"
               step="0.01"
-              value={amount}
+              aria-label="Amount" {...validation.field('amount')} value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="1800"
               disabled={!canAddExpenses || !members.length}
             />
+            {validation.message('amount')}
           </label>
           <label>
             <span>Expense date</span>
             <input
               type="date"
-              value={expenseDate}
+              aria-label="Expense date" {...validation.field('date')} value={expenseDate}
               onChange={(e) => setExpenseDate(e.target.value)}
               disabled={!canAddExpenses || !members.length}
             />
+            {validation.message('date')}
           </label>
         </div>
         <div className="split-grid two">
           <label>
             <span>Paid by</span>
-            <select value={paidBy} onChange={(e) => setPaidBy(e.target.value)} disabled={!canAddExpenses || !members.length}>
+            <select aria-label="Paid by" {...validation.field('payer')} value={paidBy} onChange={(e) => setPaidBy(e.target.value)} disabled={!canAddExpenses || !members.length}>
               {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+            </select>
+            {validation.message('payer')}
+          </label>
+          <label>
+            <span>Split type</span>
+            <select value={splitType} onChange={(e) => setSplitType(e.target.value)} disabled={!canAddExpenses || !members.length}>
+              <option value="equal">Equal</option>
+              <option value="manual">Manual</option>
             </select>
           </label>
         </div>
-        <label>
-          <span>Split type</span>
-          <select value={splitType} onChange={(e) => setSplitType(e.target.value)} disabled={!canAddExpenses || !members.length}>
-            <option value="equal">Equal</option>
-            <option value="manual">Manual</option>
-          </select>
-        </label>
         <div className="stack subdued-panel">
           <div>
             <p className="eyebrow">Split between</p>
@@ -206,7 +185,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
             {members.map((member) => (
               <label className="check-option" key={member.id}>
                 <input
-                  type="checkbox"
+                  type="checkbox" {...validation.field('participants')}
                   checked={selectedMemberIds.includes(member.id)}
                   disabled={!canAddExpenses || !members.length}
                   onChange={() => toggleSplitMember(member.id)}
@@ -215,6 +194,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
               </label>
             ))}
           </div>
+          {validation.message('participants')}
         </div>
         {splitType === 'manual' && (
           <div className="stack subdued-panel">
@@ -226,17 +206,18 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
                   <input
                     type="number"
                     step="0.01"
-                    value={split?.share_amount ?? ''}
+                    {...validation.field('share-' + member.id)} value={split?.share_amount ?? ''}
                     disabled={!canAddExpenses || !members.length}
                     onChange={(e) => updateManualShare(member.id, e.target.value)}
                     placeholder="0"
                   />
+                  {validation.message('share-' + member.id)}
                 </label>
               );
             })}
           </div>
         )}
-        {formError ? <p className="form-error">{formError}</p> : null}
+        {validation.message('total')}
         <button type="submit" disabled={saving || !canAddExpenses || !members.length}>Save expense</button>
         {!canAddExpenses ? <p className="muted">Only active group users can add expenses.</p> : null}
       </form>

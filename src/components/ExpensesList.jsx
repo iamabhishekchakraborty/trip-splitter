@@ -1,3 +1,4 @@
+import { formatAmount, formatExpenseDate, formatDateTime } from '../lib/format';
 /**
  * Expense history: one card per expense (settlements styled
  * distinctly - money-with-wings icon, "Settlement" chip - per
@@ -30,33 +31,9 @@
  * this form that changes whether an expense is a settlement.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useExpenseValidation } from './useExpenseValidation';
 import { buildEqualSplits } from '../lib/balances';
-
-/** Formats a full timestamp (e.g. `created_at`/`updated_at`) for display, or `'Unknown time'` for a falsy/unparseable value. */
-function formatLoggedAt(value) {
-  if (!value) return 'Unknown time';
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown time';
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short'
-  }).format(date);
-}
-
-/** Formats a date-only value (`expense_date`) for display. Appends `T00:00:00` before parsing so the date is interpreted in the local timezone rather than as UTC midnight (which could otherwise display as the previous day in timezones behind UTC). `'Unknown date'` for a falsy/unparseable value. */
-function formatExpenseDate(value) {
-  if (!value) return 'Unknown date';
-
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return 'Unknown date';
-
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium'
-  }).format(date);
-}
 
 /**
  * @param {Object} props
@@ -85,8 +62,9 @@ export default function ExpensesList({
   const [splitType, setSplitType] = useState('equal');
   const [selectedMemberIds, setSelectedMemberIds] = useState([]);
   const [manualSplits, setManualSplits] = useState([]);
-  const [formError, setFormError] = useState('');
-  const memberIds = useMemo(() => members.map((member) => member.id), [members]);
+  const validation = useExpenseValidation({
+    description, amount, expenseDate, paidBy, members, selectedMemberIds, splitType, manualSplits, editingIsSettlement
+  });
 
   useEffect(() => {
     if (!editingExpenseId) return;
@@ -120,7 +98,7 @@ export default function ExpensesList({
       // Keep that single split's amount in sync with the amount field
       // directly (no division, so no rounding drift) - this makes
       // editing a settlement's amount work correctly, while editing
-      // anything else (date, description, payer) leaves the split
+      // anything else (date, description) leaves the split
       // numerically untouched, same as before.
       setManualSplits((current) => {
         const recipientId = current[0]?.member_id;
@@ -150,13 +128,13 @@ export default function ExpensesList({
     setEditingIsSettlement(false);
     setSelectedMemberIds([]);
     setManualSplits([]);
-    setFormError('');
+    validation.reset();
   }
 
   /** Enters edit mode for one expense; the effect above then populates the form fields from it. */
   function startEditing(expense) {
     setEditingExpenseId(expense.id);
-    setFormError('');
+    validation.reset();
   }
 
   /** Adds `memberId` to `selectedMemberIds`, or removes it if already selected, while editing. Only reachable for regular expenses - the participant checkboxes are not rendered when editing a settlement. */
@@ -175,16 +153,8 @@ export default function ExpensesList({
     )));
   }
 
-  /** Builds the splits payload the same way `ExpenseForm.jsx` does (no split-sum validation here either - see this file's header and `ExpenseForm.jsx`'s header for where that check actually happens) and calls `onEditExpense`, exiting edit mode only if it reports success. */
   async function handleSaveEdit(e) {
-    e.preventDefault();
-    setFormError('');
-
-    if (!description || !amount || !expenseDate || !paidBy || !memberIds.length) return;
-    if (!selectedMemberIds.length) {
-      setFormError('Select at least one member for split.');
-      return;
-    }
+    if (!validation.validate(e)) return;
 
     const original = expenses.find(item => item.id === editingExpenseId);
     const sameAllocation = original?.split_type === 'equal' && Number(amount) === Number(original.amount)
@@ -196,7 +166,7 @@ export default function ExpensesList({
     }
 
     const didSave = await onEditExpense(editingExpenseId, {
-      description,
+      description: description.trim(),
       amount: Number(amount),
       expense_date: expenseDate,
       paid_by: paidBy,
@@ -227,13 +197,13 @@ export default function ExpensesList({
                   Paid by {memberMap[expense.paid_by] || 'Unknown'} - {expense.is_settlement ? 'Settlement payment' : expense.split_type}
                 </p>
                 <p className="muted">Expense date {formatExpenseDate(expense.expense_date)}</p>
-                <p className="muted">Logged {formatLoggedAt(expense.created_at)}</p>
+                <p className="muted">Logged {formatDateTime(expense.created_at)}</p>
                 {expense.updated_at && expense.updated_at !== expense.created_at ? (
-                  <p className="muted">Updated {formatLoggedAt(expense.updated_at)}</p>
+                  <p className="muted">Updated {formatDateTime(expense.updated_at)}</p>
                 ) : null}
               </div>
               <div className="stack mini align-end-text">
-                <strong>INR {Number(expense.amount).toFixed(2)}</strong>
+                <strong>INR {formatAmount(expense.amount)}</strong>
                 {canManageExpense(expense) ? (
                   <div className="row wrap-gap">
                     <button className="secondary-button small" type="button" onClick={() => startEditing(expense)}>
@@ -253,36 +223,40 @@ export default function ExpensesList({
             <div className="chip-row">
               {expense.splits.map((split, index) => (
                 <span className="chip subtle" key={index}>
-                  {memberMap[split.member_id]}: INR {Number(split.share_amount).toFixed(2)}
+                  {memberMap[split.member_id]}: INR {formatAmount(split.share_amount)}
                 </span>
               ))}
             </div>
             {editingExpenseId === expense.id ? (
-              <form className="stack subdued-panel" onSubmit={handleSaveEdit}>
+              <form noValidate className="stack subdued-panel" onSubmit={handleSaveEdit}>
                 <div className="split-grid two">
                   <label>
                     <span>Description</span>
-                    <input value={description} onChange={(e) => setDescription(e.target.value)} />
+                    <input aria-label="Description" {...validation.field('description')} value={description} onChange={(e) => setDescription(e.target.value)} />
+                    {validation.message('description')}
                   </label>
                   <label>
                     <span>Amount</span>
-                    <input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                    <input type="number" step="0.01" aria-label="Amount" {...validation.field('amount')} value={amount} onChange={(e) => setAmount(e.target.value)} />
+                    {validation.message('amount')}
                   </label>
                 </div>
                 <div className="split-grid two">
                   <label>
                     <span>Expense date</span>
-                    <input type="date" value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} />
+                    <input type="date" aria-label="Expense date" {...validation.field('date')} value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} />
+                    {validation.message('date')}
                   </label>
                   <label>
                     <span>Paid by</span>
-                    <select value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
-                      {members.map((member) => (
+                    <select disabled={editingIsSettlement} aria-label="Paid by" {...validation.field('payer')} value={paidBy} onChange={(e) => setPaidBy(e.target.value)}>
+                      {members.filter(m => m.active !== false || m.id === expense.paid_by).map((member) => (
                         <option key={member.id} value={member.id}>
                           {member.name}
                         </option>
                       ))}
                     </select>
+                    {validation.message('payer')}
                   </label>
                 </div>
                 {editingIsSettlement ? (
@@ -300,10 +274,10 @@ export default function ExpensesList({
                       </select>
                     </label>
                     <div className="check-grid">
-                      {members.map((member) => (
+                      {members.filter(m => m.active !== false || expense.splits.some(s => s.member_id === m.id)).map((member) => (
                         <label className="check-option" key={member.id}>
                           <input
-                            type="checkbox"
+                            type="checkbox" {...validation.field('participants')}
                             checked={selectedMemberIds.includes(member.id)}
                             onChange={() => toggleSplitMember(member.id)}
                           />
@@ -311,6 +285,7 @@ export default function ExpensesList({
                         </label>
                       ))}
                     </div>
+                    {validation.message('participants')}
                     {splitType === 'manual' ? (
                       <div className="stack compact">
                         {selectedMemberIds.map((memberId) => {
@@ -321,9 +296,10 @@ export default function ExpensesList({
                               <input
                                 type="number"
                                 step="0.01"
-                                value={split?.share_amount ?? ''}
+                                {...validation.field('share-' + memberId)} value={split?.share_amount ?? ''}
                                 onChange={(e) => updateManualShare(memberId, e.target.value)}
                               />
+                              {validation.message('share-' + memberId)}
                             </label>
                           );
                         })}
@@ -331,7 +307,7 @@ export default function ExpensesList({
                     ) : null}
                   </>
                 )}
-                {formError ? <p className="form-error">{formError}</p> : null}
+                {validation.message('total')}
                 <div className="row wrap-gap">
                   <button type="submit" disabled={saving}>Save changes</button>
                   <button type="button" className="secondary-button" onClick={cancelEditing}>

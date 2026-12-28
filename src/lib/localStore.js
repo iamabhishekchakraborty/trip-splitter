@@ -238,6 +238,22 @@ export function addLocalMember(tripId, name) {
   });
 }
 
+// On an edit, only the increase must still fit the outstanding balances.
+function validateLocalPayment(data, tripId, payload, original) {
+  if (payload.splits.length !== 1 || payload.paid_by === payload.splits[0].member_id ||
+      (original && (payload.paid_by !== original.paid_by || payload.splits[0].member_id !== original.splits[0].member_id))) {
+    throw new Error('A settlement requires two fixed, distinct participants.');
+  }
+  const increase = Math.round(payload.amount * 100) - Math.round((original?.amount || 0) * 100);
+  if (increase <= 0) return;
+  const balances = computeMemberSummary(data.members.filter(m => m.trip_id === tripId), data.expenses.filter(e => e.trip_id === tripId));
+  const payer = balances.find(m => m.id === payload.paid_by);
+  const recipient = balances.find(m => m.id === payload.splits[0].member_id);
+  if (Math.round(payer.balance * 100) > -increase || Math.round(recipient.balance * 100) < increase) {
+    throw new Error('Payment exceeds the current outstanding balance.');
+  }
+}
+
 /**
  * Creates an expense (or settlement, if `payload.is_settlement` is
  * true) in local mode and prepends it to the trip's expense list.
@@ -255,14 +271,7 @@ export function addLocalExpense(tripId, payload) {
   validateExpense(payload, data.members.filter(m => m.trip_id === tripId));
   const trip = data.trips.find(t => t.id === tripId);
   if (payload.is_settlement && payload.expected_version !== (trip.ledger_version || 0)) throw new Error("Balances changed. Reopen the group.");
-  if (payload.is_settlement) {
-    const balances = computeMemberSummary(data.members.filter(m => m.trip_id === tripId), data.expenses.filter(e => e.trip_id === tripId));
-    const payer = balances.find(m => m.id === payload.paid_by);
-    const recipient = balances.find(m => m.id === payload.splits[0].member_id);
-    if (payload.splits.length !== 1 || payer.balance > -payload.amount || recipient.balance < payload.amount) {
-      throw new Error('Payment exceeds the current outstanding balance.');
-    }
-  }
+  if (payload.is_settlement) validateLocalPayment(data, tripId, payload);
   const expense = {
     id: createId('expense'),
     trip_id: tripId,
@@ -312,6 +321,10 @@ export function updateLocalExpense(tripId, expenseId, payload) {
   const updatedExpenses = data.expenses.map((expense) => {
     if (expense.id !== expenseId || expense.trip_id !== tripId) return expense;
 
+    if (payload.is_settlement !== undefined && Boolean(payload.is_settlement) !== Boolean(expense.is_settlement)) {
+      throw new Error('Entry type is fixed.');
+    }
+    if (expense.is_settlement) validateLocalPayment(data, tripId, payload, expense);
     return {
       ...expense,
       description: payload.description,

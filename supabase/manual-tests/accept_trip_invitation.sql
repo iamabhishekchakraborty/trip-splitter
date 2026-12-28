@@ -91,6 +91,7 @@ returns void
 language plpgsql
 as $$
 declare
+  inviter uuid := gen_random_uuid();
   success_user uuid := gen_random_uuid();
   wrong_email_user uuid := gen_random_uuid();
   existing_member_user uuid := gen_random_uuid();
@@ -143,11 +144,11 @@ begin
   returning id into revoked_trip;
 
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by)
-  values (success_trip, success_token, success_user::text || '@example.test', 'admin', success_user);
+  values (success_trip, success_token, success_user::text || '@example.test', 'admin', inviter);
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by)
   values (wrong_email_trip, wrong_email_token, 'someone-else@example.test', 'member', success_user);
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by)
-  values (existing_member_trip, existing_member_token, existing_member_user::text || '@example.test', 'admin', success_user);
+  values (existing_member_trip, existing_member_token, existing_member_user::text || '@example.test', 'admin', inviter);
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by, expires_at)
   values (expired_trip, expired_token, expired_user::text || '@example.test', 'member', success_user, now() - interval '1 minute');
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by, revoked_at)
@@ -155,6 +156,11 @@ begin
 
   insert into public.trip_memberships (trip_id, user_id, role)
   values (existing_member_trip, existing_member_user, 'member');
+
+  insert into public.trip_memberships (trip_id, user_id, role)
+  select id, inviter, 'owner' from unnest(array[
+    success_trip, wrong_email_trip, existing_member_trip, expired_trip, revoked_trip
+  ]) as fixture(id);
 
   perform set_config('request.jwt.claim.sub', success_user::text, true);
   returned_trip := public.accept_trip_invitation(success_token);

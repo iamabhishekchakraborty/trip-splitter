@@ -9,74 +9,35 @@
  */
 
 /**
- * Computes how much each member paid, how much they owe (their share),
- * and their net balance across a set of expenses.
- *
- * Settlement rows (`expense.is_settlement === true`) are **not** filtered
- * out here - they are ordinary expenses as far as this function is
- * concerned, which is exactly what makes "Mark as settled" work: a
- * settlement is a real expense where the debtor pays the creditor's
- * share in full, so including it nets their balance back towards zero
- * using the same math as any other expense. Callers that need a
- * spending total that excludes settlements (for example "Total spent"
- * on the group header) must filter `expenses` before calling this.
- *
- * A member who does not appear as a payer or in any split still gets a
- * `{ paid: 0, share: 0, balance: 0 }` entry, so the result always has
- * one row per member in `members`, in the same order.
- *
- * @param {Array<{id: string, name: string}>} members - Group members. Only `id` is read; other member fields (e.g. `name`) are passed through onto the result.
- * @param {Array<{paid_by: string, amount: number, is_settlement?: boolean, splits: Array<{member_id: string, share_amount: number}>}>} expenses - Expenses with their splits already attached (see `splits` normalization in `App.jsx`).
- * @returns {Array<Object>} One entry per input member, each the original member object plus `paid`, `share` and `balance` (all numbers rounded to 2 decimals). `balance = paid - share`; positive means the member is owed money, negative means they owe money.
+ * Spending and settlement transfers use separate integer paise counters.
+ * A former participant stays visible while any ledger entry references them,
+ * including a zero share or a debt that has already been settled.
  */
 export function computeMemberSummary(members, expenses) {
-  const summaryMap = Object.fromEntries(
-    members.map((member) => [member.id, { paid: 0, share: 0 }])
-  );
+  const totals = new Map();
+  function account(id) {
+    if (!totals.has(id)) totals.set(id, { paid: 0, share: 0, sent: 0, received: 0 });
+    return totals.get(id);
+  }
 
-  expenses.forEach((expense) => {
-    const amount = Number(expense.amount || 0);
-    if (!summaryMap[expense.paid_by]) {
-      summaryMap[expense.paid_by] = { paid: 0, share: 0 };
+  for (const expense of expenses) {
+    account(expense.paid_by)[expense.is_settlement ? 'sent' : 'paid'] += Math.round(expense.amount * 100);
+    for (const split of expense.splits) {
+      account(split.member_id)[expense.is_settlement ? 'received' : 'share'] += Math.round(split.share_amount * 100);
     }
-    summaryMap[expense.paid_by].paid += Math.round(amount * 100);
+  }
 
-    expense.splits.forEach((split) => {
-      const shareAmount = Number(split.share_amount || 0);
-      if (!summaryMap[split.member_id]) {
-        summaryMap[split.member_id] = { paid: 0, share: 0 };
-      }
-      summaryMap[split.member_id].share += Math.round(shareAmount * 100);
-    });
-  });
-
-  return members.map((member) => {
-    const summary = summaryMap[member.id] || { paid: 0, share: 0 };
-    const paid = summary.paid / 100;
-    const share = summary.share / 100;
-
+  return members.filter(m => m.active !== false || totals.has(m.id)).map(member => {
+    const { paid, share, sent, received } = account(member.id);
     return {
-      ...member,
-      paid,
-      share,
-      balance: Number((paid - share).toFixed(2))
+      ...member, paid: paid / 100, share: share / 100, sent: sent / 100, received: received / 100,
+      balance: (paid - share + sent - received) / 100
     };
   });
 }
 
 /**
- * Convenience wrapper around {@link computeMemberSummary} that re-rounds
- * `balance` to 2 decimals.
- *
- * `computeMemberSummary` already returns a rounded `balance`, which makes
- * this function's extra rounding step a no-op in practice - and as of
- * this writing it is not called anywhere in the app (`App.jsx` calls
- * `computeMemberSummary` directly and derives its own `balances` value
- * from the result). It is kept here as a small, self-contained
- * convenience function in case a caller wants the summary and balances
- * in one call; remove it if it is still unused next time this file is
- * revisited.
- *
+ * Compatibility wrapper for callers of computeBalances.
  * @param {Array<{id: string, name: string}>} members
  * @param {Array<Object>} expenses - Same shape as {@link computeMemberSummary}.
  * @returns {Array<Object>} Same shape as {@link computeMemberSummary}.
@@ -154,6 +115,30 @@ export function buildEqualSplits(memberIds, totalAmount) {
   return memberIds.map((member_id, index) => ({
     member_id, share_amount: (base + Number(index < remainder)) / 100
   }));
+}
+
+// Validate raw inputs before numeric conversion can turn an empty share into zero.
+export function expenseFieldErrors({ description, amount, expenseDate, paidBy, members,
+  selectedMemberIds, splitType, manualSplits, editingIsSettlement }) {
+  const errors = {};
+  if (!description.trim()) errors.description = 'Enter an expense description.';
+  const total = paise(amount);
+  if (!(total > 0)) errors.amount = 'Enter a positive amount with up to two decimal places.';
+  if (!expenseDate) errors.date = 'Choose an expense date.';
+  if (!members.some(m => m.id === paidBy)) errors.payer = 'Choose who paid.';
+  if (!selectedMemberIds.length) errors.participants = 'Select at least one member to split this expense.';
+  if (splitType === 'manual' && !editingIsSettlement && selectedMemberIds.length) {
+    let sum = 0;
+    for (const id of selectedMemberIds) {
+      const share = paise(manualSplits.find(s => s.member_id === id)?.share_amount);
+      if (!Number.isFinite(share)) errors['share-' + id] = 'Enter zero or a positive share with up to two decimal places.';
+      sum += share;
+    }
+    if (total > 0 && Number.isFinite(sum) && sum !== total) {
+      errors.total = 'Split total must match the expense amount exactly.';
+    }
+  }
+  return errors;
 }
 
 export function validateExpense(expense, members) {

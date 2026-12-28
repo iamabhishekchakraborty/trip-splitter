@@ -19,7 +19,7 @@ import { useState } from 'react';
  * @param {Object} props
  * @param {Array<{id: string, name: string}>} props.members
  * @param {(name: string) => Promise<boolean>} props.onAddMember - Called with the trimmed name on submit. Resolves `false` on failure, which keeps the typed name.
- * @param {boolean} props.canManageMembers - Gates both the form inputs and shows an explanatory message when `false` (true for admin/owner in Supabase mode; always true in local mode, which has no roles).
+ * @param {boolean} props.canManageMembers - Shows the guest form for active trip admins and owners, and in local mode.
  */
 export default function MembersPanel({ members, onAddMember, canManageMembers }) {
   const [name, setName] = useState('');
@@ -35,7 +35,7 @@ export default function MembersPanel({ members, onAddMember, canManageMembers })
   }
 
   return (
-    <section className="card stack">
+    <section className="card stack members-panel">
       <div>
         <p className="eyebrow">Members</p>
         <h2>Trip group</h2>
@@ -46,16 +46,15 @@ export default function MembersPanel({ members, onAddMember, canManageMembers })
         ))}
       </div>
       {!members.length ? <p className="muted">No members yet.</p> : null}
-      <form className="inline-form" onSubmit={handleSubmit}>
+      {canManageMembers && <form className="inline-form" onSubmit={handleSubmit}>
         <input
+          required pattern=".*\S.*" title="Enter a member name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Add member name"
-          disabled={!canManageMembers}
         />
-        <button type="submit" disabled={!canManageMembers}>Add</button>
-      </form>
-      {!canManageMembers ? <p className="muted">Only owners/admins can manage group members.</p> : null}
+        <button type="submit">Add</button>
+      </form>}
     </section>
   );
 }

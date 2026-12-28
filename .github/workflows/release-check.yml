@@ -1,19 +1,45 @@
 name: Release checks
-on: [pull_request, push]
+on: [pull_request, push, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   release-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@v3
         with:
           version: 2.76.8
-      - run: supabase start
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: supabase start > /dev/null
       - run: npm run test:db
+      - name: Browser and API smoke tests on branch pushes
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        run: npm run test:smoke
+      - name: Full browser and API regression
+        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+        run: npm run test:e2e
+      - name: Cucumber results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cucumber-results
+          path: |
+            test-results/report.html
+            test-results/junit.xml
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Stop local stack
+        if: always()
+        run: supabase stop --project-id trip-splitter

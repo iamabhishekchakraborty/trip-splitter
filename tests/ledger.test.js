@@ -1,8 +1,9 @@
+import { formatAmount, formatDateTime, formatExpenseDate, localDateStamp } from '../src/lib/format.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
+import { expenseFieldErrors, buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
 import { escapeCsvValue } from '../src/lib/exports.js';
-import { addLocalExpense, addLocalTrip, loadLocalHomeData, loadLocalTripData } from '../src/lib/localStore.js';
+import { updateLocalExpense, addLocalExpense, addLocalTrip, loadLocalHomeData, loadLocalTripData } from '../src/lib/localStore.js';
 
 const members = Array.from({ length: 6 }, (_, i) => ({ id: String(i), name: String(i) }));
 const ids = members.map(m => m.id);
@@ -62,6 +63,66 @@ test('local payments advance the ledger version and reject stale suggestions', (
     splits: [{ member_id: recipient.id, share_amount: 1 }] };
   addLocalExpense(trip.id, payment);
   assert.throws(() => addLocalExpense(trip.id, payment), /Balances changed/);
+  const transfer = loadLocalTripData(trip.id).expenses.find(e => e.is_settlement);
+  assert.throws(() => updateLocalExpense(trip.id, transfer.id, { ...payment, is_settlement: false }), /fixed/);
+  assert.throws(() => updateLocalExpense(trip.id, transfer.id, {
+    ...payment, amount: 1.01, splits: [{ member_id: recipient.id, share_amount: 1.01 }]
+  }), /outstanding/);
+  updateLocalExpense(trip.id, transfer.id, { ...payment, description: 'Corrected' });
   assert.equal(loadLocalTripData(trip.id).expenses.length, 2);
   assert.equal(loadLocalHomeData().trips[0].totalSpent, 1);
+});
+
+test('transfer paise change net independently of expense payments and shares', () => {
+  const transfer = { paid_by: '1', amount: .01, is_settlement: true, splits: [{ member_id: '0', share_amount: .01 }] };
+  const [creditor, debtor] = computeMemberSummary(members, [expense, transfer]);
+  assert.deepEqual(creditor, { ...members[0], paid: .04, share: .01, sent: 0, received: .01, balance: .02 });
+  assert.deepEqual(debtor, { ...members[1], paid: 0, share: .01, sent: .01, received: 0, balance: 0 });
+});
+
+test('keep guests, active members and historical participants including zero shares', () => {
+  const roster = [...members.map(m => ({ ...m, active: false })), { id: 'unused', active: false },
+    { id: 'guest', user_id: null }, { id: 'active', active: true }];
+  assert.deepEqual(computeMemberSummary(roster, [expense]).map(m => m.id), [...ids, 'guest', 'active']);
+  assert.deepEqual(computeMemberSummary(roster, []).map(m => m.id), ['guest', 'active']);
+});
+
+const draft = {
+  description: 'Tea', amount: '0.30', expenseDate: '2026-12-27', paidBy: '0', members,
+  selectedMemberIds: ['0', '1'], splitType: 'manual',
+  manualSplits: [{ member_id: '0', share_amount: '0.10' }, { member_id: '1', share_amount: '0.20' }]
+};
+
+test('raw expense validation reports every invalid field and rejects stale payers', () => {
+  const errors = expenseFieldErrors({ ...draft, description: '  ', amount: '', paidBy: 'gone',
+    expenseDate: '', selectedMemberIds: [] });
+  assert.deepEqual(Object.keys(errors), ['description', 'amount', 'date', 'payer', 'participants']);
+  for (const amount of ['0', '-1', '0.001', '1e2', '10000000000']) {
+    assert.ok(expenseFieldErrors({ ...draft, amount }).amount);
+  }
+});
+
+test('manual splits require explicit shares and compare exact paise', () => {
+  assert.deepEqual(expenseFieldErrors(draft), {});
+  assert.ok(expenseFieldErrors({ ...draft, amount: '0.31' }).total);
+  for (const share of ['', '-1', '0.001', '0']) {
+    const errors = expenseFieldErrors({ ...draft, amount: '0.20',
+      manualSplits: [{ member_id: '0', share_amount: share }, draft.manualSplits[1]] });
+    if (share === '0') assert.deepEqual(errors, {});
+    else assert.ok(errors['share-0']);
+  }
+});
+
+test('INR presentation uses Indian grouping and preserves signed paise', () => {
+  assert.equal(formatAmount(1234567.8), '12,34,567.80');
+  assert.equal(formatAmount(-1234.05), '-1,234.05');
+  assert.equal(formatAmount(0), '0.00');
+});
+
+test('calendar days, local filenames and 24-hour timestamps stay distinct', () => {
+  assert.equal(formatExpenseDate('2026-12-27'), '27 Dec 2026');
+  assert.equal(formatExpenseDate('bad date'), 'Unknown date');
+  assert.equal(localDateStamp(new Date(2027, 0, 3, 0, 5)), '2027-01-03');
+  assert.equal(formatDateTime(new Date(2027, 0, 3, 18, 5)), '03 Jan 2027, 18:05');
+  assert.equal(formatDateTime(null), 'Unknown time');
 });

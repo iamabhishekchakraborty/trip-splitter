@@ -25,12 +25,31 @@ Thumbs.db
 .idea/
 
 # Tool caches
+/test-results/
 .eslintcache
 .vite/
 coverage/
 
 .venv/
 graphify-out/
+/.local-notes/
 
 supabase/.temp/
 supabase/.branches/
+
+# Local credentials, backup archives and recovery evidence
+.env.*
+!.env.example
+*.dump
+*.backup
+*.sql.gz
+*.sql.zst
+*.pem
+*.key
+*.pgpass
+*.snapshot
+*.audit
+/backups/
+/restore-results/
+/docs/LOCAL-RESTORE.md
+/docs/DATABASE-OPERATIONS.md

@@ -1,3 +1,4 @@
+import { formatAmount } from '../lib/format';
 /**
  * Two-card balances view: each member's paid/share/net position, and
  * the suggested transfers (from `lib/balances.js`'s
@@ -9,14 +10,8 @@
  * `handleMarkSettled` needs them to record a real settlement expense
  * without having to re-resolve a display name back to a member id.
  *
- * The CSV/PDF exports (`lib/exports.js`) currently include settlement
- * expenses indistinguishable from regular ones (by description text
- * only) - not something this component controls, but worth knowing
- * when reading "Mark as settled" alongside the export buttons in
- * `GroupHeader.jsx`.
- *
  * @param {Object} props
- * @param {Array<{id: string, name: string, paid: number, share: number, balance: number}>} props.memberSummary - From `lib/balances.js`'s `computeMemberSummary`.
+ * @param {Array<{id: string, name: string, paid: number, share: number, sent: number, received: number, balance: number}>} props.memberSummary - From `lib/balances.js`'s `computeMemberSummary`.
  * @param {Array<{from: string, to: string, fromId: string, toId: string, amount: number}>} props.settlements - From `lib/balances.js`'s `simplifySettlements`. Empty array renders "Everyone is settled." instead of the transfer list.
  * @param {(settlement: Object) => void} [props.onMarkSettled] - Called with one `settlements` item when its button is clicked. When omitted, no "Mark as settled" button is rendered at all (not just disabled) - not currently exercised by `App.jsx`, which always passes a handler, but supported for a read-only use of this panel.
  * @param {boolean} [props.canMarkSettled] - Disables (but still renders, with an explanatory tooltip) the button when `false` - distinct from omitting `onMarkSettled`, which hides the button entirely.
@@ -24,7 +19,7 @@
 export default function BalancesPanel({ memberSummary, settlements, onMarkSettled, canMarkSettled }) {
   return (
     <section className="grid-panel">
-      <article className="card stack">
+      <article className="card stack balance-panel">
         <div>
           <p className="eyebrow">Member summary</p>
           <h2>Who paid what</h2>
@@ -38,12 +33,17 @@ export default function BalancesPanel({ memberSummary, settlements, onMarkSettle
           </div>
           {memberSummary.map((member) => (
             <div className="summary-row" key={member.id}>
-              <span>{member.name}</span>
-              <span>INR {member.paid.toFixed(2)}</span>
-              <span>INR {member.share.toFixed(2)}</span>
-              <strong className={member.balance >= 0 ? 'positive' : 'negative'}>
-                INR {member.balance.toFixed(2)}
+              <span>{member.name}{member.active === false && ' (former)'}</span>
+              <span data-label="Paid">INR {formatAmount(member.paid)}</span>
+              <span data-label="Share">INR {formatAmount(member.share)}</span>
+              <strong data-label="Net position" className={member.balance >= 0 ? 'positive' : 'negative'}>
+                INR {formatAmount(member.balance)}
               </strong>
+              {(member.sent > 0 || member.received > 0) && (
+                <small className="summary-transfers">
+                  Settlements &middot; Sent INR {formatAmount(member.sent)} &middot; Received INR {formatAmount(member.received)}
+                </small>
+              )}
             </div>
           ))}
         </div>
@@ -60,7 +60,7 @@ export default function BalancesPanel({ memberSummary, settlements, onMarkSettle
                 <span>{item.from}</span>
                 <span>pays</span>
                 <span>{item.to}</span>
-                <strong>INR {item.amount.toFixed(2)}</strong>
+                <strong>INR {formatAmount(item.amount)}</strong>
               </div>
               {onMarkSettled ? (
                 <button

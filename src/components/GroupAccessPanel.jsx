@@ -1,3 +1,4 @@
+import { formatDateTime } from '../lib/format';
 /**
  * The group's admin panel: member list with role management and
  * removal, an invite-creation form, and active/past invitations.
@@ -29,21 +30,14 @@
 
 import { useMemo, useState } from 'react';
 
-/** Formats a timestamp for display (e.g. invite expiry/used-at), or `'N/A'` for a falsy or unparseable value. */
-function formatDateTime(value) {
-  if (!value) return 'N/A';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'N/A';
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
-
 /**
  * @param {Object} props
  * @param {Object} props.session - Supabase auth session; used only for `session.user.id` to identify "you" in the member list.
  * @param {boolean} props.isOwner - Shows the role `<select>` on each member row. Owner-only, not admin - matches the server-side rule that only an owner can change roles.
+ * @param {boolean} props.readOnly - Archived groups show the roster without management actions.
  * @param {boolean} props.isAdmin - Gates the invite-creation form, the per-member Remove button, and the whole invitations section (active invites and history).
  * @param {string} [props.tripName] - Used only to compose the WhatsApp share message text; falls back to `'our trip group'`.
- * @param {Array<{user_id: string, role: string, display_name?: string, email?: string, created_at: string}>} props.memberships - Rendered with the caller's own row pinned first, then by join date.
+ * @param {Array<{user_id: string, role: string, display_name?: string, created_at: string}>} props.memberships - Rendered with the caller's own row pinned first, then by join date.
  * @param {Array<{id: string, token: string, role: string, invited_email?: string, expires_at: string, accepted_at?: string}>} props.invites - Active invites (see file header for what "active" means here).
  * @param {Array<Object>} [props.pastInvites] - Used/expired invites, shown collapsed behind a "Show invite history" toggle.
  * @param {(details: {invited_email: string|null, role: string}) => Promise<boolean>} props.onCreateInvite
@@ -54,6 +48,7 @@ export default function GroupAccessPanel({
   session,
   isOwner,
   isAdmin,
+  readOnly,
   tripName,
   memberships,
   invites,
@@ -85,7 +80,7 @@ export default function GroupAccessPanel({
   /** Create-invite submit: admin/owner only (a plain member's submit is ignored). Shows the busy state while `onCreateInvite` runs, passing the trimmed email (or `null` when blank) and the chosen role, then resets the form fields unless that resolves to `false` - when creation fails `App.jsx` shows the error and the typed email is kept. */
   async function handleInviteSubmit(e) {
     e.preventDefault();
-    if (!isAdmin) return;
+    if (readOnly || !isAdmin) return;
 
     setBusyInvite(true);
     try {
@@ -113,7 +108,7 @@ export default function GroupAccessPanel({
    * checks mirror, but do not replace, the server-side enforcement.
    */
   function handleRoleChange(membership, newRole) {
-    const label = membership.display_name || membership.email || 'this user';
+    const label = membership.display_name || 'this user';
     const isCurrentUser = membership.user_id === currentUserId;
     const isLastOwner = membership.role === 'owner' && ownerCount <= 1;
 
@@ -144,7 +139,7 @@ export default function GroupAccessPanel({
 
   /** Confirms via `window.confirm` before calling `onRemoveMember`. The server independently refuses to remove the last owner - see the file header. */
   function handleRemove(membership) {
-    const label = membership.display_name || membership.email || 'this user';
+    const label = membership.display_name || 'this user';
     const confirmed = window.confirm(
       `Remove ${label} from this group?\n\nThey will lose access immediately.`
     );
@@ -173,7 +168,7 @@ export default function GroupAccessPanel({
       <article
         key={invite.id}
         className="subdued-panel stack compact"
-        style={{ opacity: isActive ? 1 : 0.55 }}
+        data-invite-state={isActive ? 'active' : 'history'}
       >
         <p className="eyebrow">
           {isActive ? '🟢 Active' : invite.accepted_at ? '✅ Used' : '⏱ Expired'}
@@ -205,7 +200,7 @@ export default function GroupAccessPanel({
           </>
         ) : null}
         <p className="muted">Role: {invite.role}</p>
-        <p className="muted">Email: {invite.invited_email || 'Any authenticated user'}</p>
+        {isActive && <p className="muted">Email: {invite.invited_email || 'Any authenticated user'}</p>}
         <p className="muted">Expires: {formatDateTime(invite.expires_at)}</p>
         <p className="muted">
           {invite.accepted_at ? `Used: ${formatDateTime(invite.accepted_at)}` : 'Not yet used'}
@@ -215,7 +210,7 @@ export default function GroupAccessPanel({
   }
 
   return (
-    <section className="card stack">
+    <section className="card stack access-panel">
       <div>
         <p className="eyebrow">Group access</p>
         <h2>Roles and invitations</h2>
@@ -226,22 +221,22 @@ export default function GroupAccessPanel({
         {sortedMembers.length ? sortedMembers.map((membership) => {
           const isCurrentUser = membership.user_id === currentUserId;
           const isLastOwner = membership.role === 'owner' && ownerCount <= 1;
-          const canRemove = isAdmin && !isCurrentUser;
+          const canRemove = !readOnly && !isCurrentUser && !isLastOwner &&
+            (isOwner || (isAdmin && membership.role === 'member'));
           const roleDropdownDisabled = isCurrentUser || isLastOwner;
 
           return (
             <article className="subdued-panel stack compact" key={membership.user_id}>
               <div className="row between wrap-gap">
                 <div className="stack mini">
-                  <strong>{membership.display_name || membership.email || membership.user_id}</strong>
-                  <p className="muted">{membership.email || membership.user_id}</p>
+                  <strong>{membership.display_name || 'Member'}</strong>
                   <p className="muted">
                     Role: {membership.role}{isCurrentUser ? ' (you)' : ''}
                     {isLastOwner ? ' · sole owner' : ''}
                   </p>
                 </div>
                 <div className="row wrap-gap">
-                  {isOwner ? (
+                  {!readOnly && isOwner ? (
                     <select
                       value={membership.role}
                       disabled={roleDropdownDisabled}
@@ -274,11 +269,11 @@ export default function GroupAccessPanel({
       </div>
 
       {/* Create invite form */}
-      {isAdmin ? (
+      {readOnly ? null : isAdmin ? (
         <form className="stack subdued-panel" onSubmit={handleInviteSubmit}>
           <div>
             <p className="eyebrow">Create invite</p>
-            <p className="muted">Leave email blank for a reusable token. Optionally restrict by email.</p>
+            <p className="muted">Each link works once. Add an email to restrict who can join.</p>
           </div>
           <div className="split-grid two">
             <label>
@@ -294,7 +289,7 @@ export default function GroupAccessPanel({
               <span>Role on join</span>
               <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
                 <option value="member">Member</option>
-                <option value="admin">Admin</option>
+                {isOwner && <option value="admin">Admin</option>}
               </select>
             </label>
           </div>
@@ -308,7 +303,7 @@ export default function GroupAccessPanel({
 
       {/* Invitations: owners/admins only. The database also refuses to return them to
           anyone else, so a plain member would only ever see an empty list here. */}
-      {isAdmin ? (
+      {!readOnly && isAdmin ? (
         <>
           {/* Active invites */}
           <div className="stack compact">
