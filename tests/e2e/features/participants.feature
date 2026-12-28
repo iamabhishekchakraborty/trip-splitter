@@ -1,4 +1,4 @@
-@batch2
+@participants
 Feature: Trip participants and financial history
 
   Background:

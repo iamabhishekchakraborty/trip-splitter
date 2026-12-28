@@ -1,6 +1,6 @@
 Feature: Trip access and role boundaries
 
-  @smoke @batch1
+  @smoke @access-control
   Scenario: An owner changes roles and archives a shared trip
     Given a private trip with an owner
     And Rahul joins as a member
@@ -12,7 +12,7 @@ Feature: Trip access and role boundaries
     When the owner restores the trip
     Then Rahul can record expenses again
 
-  @batch1
+  @access-control
   Scenario: Revocation takes effect in an open browser
     Given a private trip with an owner
     And Rahul joins as an admin
@@ -21,7 +21,7 @@ Feature: Trip access and role boundaries
     Then Priya sees the access notice and loses the trip
     And Priya cannot read the ledger or record a payment
 
-  @api @smoke @batch1
+  @api @smoke @access-control
   Scenario: Isolated accounts cannot cross trip or role boundaries
     Given a private trip with an owner
     And Rahul joins as an admin

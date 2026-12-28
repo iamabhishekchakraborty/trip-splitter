@@ -4,7 +4,7 @@ Feature: Shared expense ledger and downloads
     Given a private trip with an owner
     And Rahul joins as a member
 
-  @smoke @ledger @exports @batch4
+  @smoke @ledger @exports @reporting
   Scenario: Edit a shared expense, settle once and export reports
     When Rahul records "Airport cab" for 5000
     And Owner records "Hotel booking" for 10000
@@ -15,7 +15,7 @@ Feature: Shared expense ledger and downloads
     Then both accounts see zero balances and 16000 in spending
     And the three downloads agree on the trip, payments and settlement
 
-  @ledger @batch3
+  @ledger @validation
   Scenario: Custom shares must add up before saving
     When Rahul enters a manual split with a missing rupee
     Then the mismatched split is rejected without writing
@@ -28,7 +28,7 @@ Feature: Shared expense ledger and downloads
     And Rahul deletes "Lunch"
     Then the trip has no expenses or outstanding balances
 
-  @visual @batch4
+  @visual @layout
   Scenario Outline: Trip controls fit the viewport
     When Rahul opens the ledger at <width> pixels wide
     Then primary actions are visible without horizontal page scrolling
@@ -37,7 +37,7 @@ Feature: Shared expense ledger and downloads
       | 390   |
       | 1280  |
 
-  @batch4 @exports
+  @reporting @exports
   Scenario: Three participants can read a long ledger on screen and in the PDF
     Given Priya joins as an admin
     And the owner logs twelve three-way payments with a long participant name

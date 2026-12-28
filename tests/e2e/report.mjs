@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 
-const report = process.argv[2] === 'known' ? 'test-results/known.html' : 'test-results/report.html';
+const report = 'test-results/report.html';
 createServer((req, res) => {
   if (req.url !== '/') return res.writeHead(404).end();
   let html;

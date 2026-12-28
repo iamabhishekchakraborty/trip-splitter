@@ -13,7 +13,6 @@
     "test:api": "cucumber-js --tags @api",
     "test:visual": "cucumber-js --tags @visual",
     "test:visual:approve": "node tests/e2e/approve-visuals.mjs",
-    "test:known": "cucumber-js --profile known",
     "test:regression": "npm run test:unit && npm run test:db && npm run test:e2e",
     "test:all": "npm run test:regression && npm run build",
     "test:report": "node tests/e2e/report.mjs",
