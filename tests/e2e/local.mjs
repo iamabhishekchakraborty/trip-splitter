@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 export const app = 'http://localhost:5173';
+export const googleClient = 'local-test.apps.googleusercontent.com';
+export const googleScript = 'https://accounts.google.com/gsi/client';
 export const api = 'http://127.0.0.1:54321';
 const mail = 'http://127.0.0.1:54324/api/v1';
 const db = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres?sslmode=disable';
@@ -32,6 +34,8 @@ export async function startLocal() {
     server = await createServer({
       envFile: false,
       define: {
+        'import.meta.env.VITE_GOOGLE_CLIENT_ID': JSON.stringify(googleClient),
+        'import.meta.env.VITE_GOOGLE_ORIGIN': JSON.stringify(app),
         'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(api),
         'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(anon)
       },
@@ -43,6 +47,9 @@ export async function startLocal() {
     const module = await (await fetch(source, { redirect: 'error' })).text();
     assert.ok(module.includes(anon) && module.includes(api) && !module.includes(admin) && !module.includes('.supabase.co'),
       'Port 5173 must be free or serving this checkout with local Supabase only.');
+    const google = await (await fetch(app + '/src/lib/google.js', { redirect: 'error' })).text();
+    assert.ok(google.includes(googleClient) && google.includes(app),
+      'Free port 5173 so the suite can start Vite with the local Google fixture.');
     return server;
   } catch (error) {
     await server?.close();

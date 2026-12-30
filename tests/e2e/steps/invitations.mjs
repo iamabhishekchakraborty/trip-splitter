@@ -1,7 +1,29 @@
 import { Given, When, Then } from '@cucumber/cucumber';
 import { expect } from '@playwright/test';
-import { app, magicLink, rest, rpc } from '../local.mjs';
+import { api, app, magicLink, rest, rpc } from '../local.mjs';
 import { button, roster } from './access.mjs';
+
+Given('Google cannot load on the sign-in page', async function () {
+  const tab = this.visitor = await this.newPage();
+  await tab.goto(app);
+  await expect(tab.getByRole('alert')).toContainText('couldn’t load');
+  await expect(button(tab, 'Send login link')).toBeEnabled();
+});
+
+When('an email login request hits the rate limit', async function () {
+  const tab = this.visitor;
+  await tab.route(api + '/auth/v1/otp*', route =>
+    route.fulfill({ status: 429, json: { message: 'Synthetic rate limit' } }));
+  await tab.getByLabel('Email address').fill('limited@example.test');
+  await button(tab, 'Send login link').click();
+});
+
+Then('the sign-in page keeps the address and explains when to retry', async function () {
+  const tab = this.visitor;
+  await expect(tab.getByRole('alert')).toContainText('try again later');
+  await expect(tab.getByLabel('Email address')).toHaveValue('limited@example.test');
+  await expect(button(tab, 'Send login link')).toBeEnabled();
+});
 
 async function signIn(page, address) {
   await page.getByPlaceholder('you@example.com').fill(address);

@@ -1,5 +1,11 @@
 Feature: Email sign-in and single-use invitations
 
+  @auth
+  Scenario: A blocked Google script and limited email delivery leave a way to retry
+    Given Google cannot load on the sign-in page
+    When an email login request hits the rate limit
+    Then the sign-in page keeps the address and explains when to retry
+
   @smoke @auth
   Scenario: A returning owner invites a new member by email
     Given an existing owner signs in through Mailpit

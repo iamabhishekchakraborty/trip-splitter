@@ -59,7 +59,7 @@ The last owner is protected. Removing access excludes a person from new expense 
 
 ## Tests
 
-Unit tests work without Docker. Database, REST and browser tests use a disposable local Supabase stack and synthetic accounts. Use the default ports in [supabase/config.toml](supabase/config.toml). Leave port 5173 free or run this checkout with local Supabase settings. The test runner can start Vite itself.
+Unit tests work without Docker. Database, REST and browser tests use a disposable local Supabase stack and synthetic accounts. Use the default ports in [supabase/config.toml](supabase/config.toml). Leave port 5173 free so the test runner can start Vite with local Supabase and a simulated Google sign-in.
 
 ```sh
 npm ci
@@ -85,7 +85,9 @@ Run `npm run test:db` before focused browser tests on a new stack. Filter scenar
 
 ## Deployment
 
-Build with `npm run build` and serve `dist/` over HTTPS. Configure the two public Vite variables for the target project before building. Set the Supabase Auth site URL and permitted redirects for the deployed origin, including invitation links. Configure email delivery and verify sign-in.
+Build with `npm run build` and serve `dist/` over HTTPS. Configure the two public Supabase variables before building. Set the Supabase Auth site URL and permitted redirects for the deployed origin, including invitation links. Configure email delivery and verify magic links.
+
+For optional [Google sign-in](https://supabase.com/docs/guides/auth/social-sign-in/auth-google), register the exact JavaScript origin on a Google web client. Enable Google in Supabase Auth with nonce checks on. Set `VITE_GOOGLE_CLIENT_ID` to the public client ID and `VITE_GOOGLE_ORIGIN` to that origin without a trailing slash. On Vercel the origin defaults to HTTPS on `VERCEL_PROJECT_PRODUCTION_URL`. Other origins and builds without a client ID use email only. Keep the client secret in Supabase. Review the public privacy and terms pages for your deployment.
 
 Apply the matching [database schema](supabase/schema.sql) before deploying a frontend that depends on it. The [CI workflow](.github/workflows/release-check.yml) runs against local services. It does not migrate hosted databases.
 

@@ -40,6 +40,8 @@ import { formatAmount, localDateStamp } from './lib/format';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Header from './components/Header';
 import AuthPanel from './components/AuthPanel';
+import SignIn from './components/SignIn';
+import { finishInvitation, pendingInvitation } from './lib/inviteLink';
 import HomeView from './components/HomeView';
 import InviteAcceptPanel from './components/InviteAcceptPanel';
 import GroupHeader from './components/GroupHeader';
@@ -210,8 +212,7 @@ export default function App() {
    * - loading: true while home or trip data is being fetched (starts
    *   true). While it is true the page shows "Loading trip data..."
    *   instead of the content.
-   * - authLoading: true only while the initial session check runs; shows
-   *   "Checking authentication...".
+   * - authLoading: true only while the initial session check runs.
    * - pdfExporting: true while a PDF report is being generated; disables
    *   the PDF button.
    * - error / info: banner texts ('' means no banner). Handlers set them;
@@ -220,7 +221,8 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [currentProfile, setCurrentProfile] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [authLoading, setAuthLoading] = useState(hasSupabaseConfig);
+  const activeUser = useRef(null);
   const [pdfExporting, setPdfExporting] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -343,6 +345,7 @@ export default function App() {
       profileError = fallbackRes.error;
     }
 
+    if (activeUser.current !== activeSession.user.id) return;
     if (profileError) {
       if (isSchemaCacheError(profileError)) {
         setCurrentProfile({
@@ -452,23 +455,32 @@ export default function App() {
     }
 
     let active = true;
-    setAuthLoading(true);
+    function syncSession(next) {
+      if (!active) return;
+      const id = next?.user?.id || null;
+      if (id !== activeUser.current) {
+        // Wait for this account's home data before mounting the auto-join form.
+        activeUser.current = id;
+        loadSequence.current++;
+        setLoading(true);
+        setCurrentProfile(null);
+        setTrips([]);
+        clearTripState();
+        setInfo('');
+        setError('');
+      }
+      setSession(next);
+    }
 
     supabase.auth.getSession().then(({ data, error: authError }) => {
       if (!active) return;
       if (authError) setError(getFriendlyErrorMessage(authError));
-      setSession(data.session || null);
-      if (data.session) loadCurrentProfile(data.session);
+      syncSession(data.session);
       setAuthLoading(false);
     });
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, currentSession) => {
-      setSession(currentSession || null);
-      if (currentSession) {
-        loadCurrentProfile(currentSession);
-      } else {
-        setCurrentProfile(null);
-      }
+      syncSession(currentSession);
     });
 
     return () => {
@@ -530,12 +542,7 @@ export default function App() {
     };
   }, [isLocalMode, selectedTripId, session?.user?.id, currentRole, archived, loading, error]);
 
-  /*
-   * Supabase mode: load the profile whenever the signed-in user changes.
-   * The auth callbacks in the bootstrap effect also load it directly, so
-   * on a fresh page load the profile can be requested more than once.
-   * That is harmless, just redundant.
-   */
+  // Keep database calls outside the Supabase auth listener.
   useEffect(() => {
     if (isLocalMode || !session?.user?.id) return;
     loadCurrentProfile(session);
@@ -554,7 +561,7 @@ export default function App() {
    * allowed under Supabase > Authentication > URL Configuration.
    *
    * Resolves `true` if the email was sent and `false` if not (an error
-   * banner is set), so `AuthPanel` can keep the typed address for a retry.
+   * banner is set), so `SignIn` can keep the typed address for a retry.
    *
    * @param {string} email
    * @returns {Promise<boolean>}
@@ -566,7 +573,7 @@ export default function App() {
 
     // Preserve ?invite= token through the magic link redirect so auto-join works after sign-in
     const redirectTo = new URL(window.location.origin);
-    const inviteToken = new URLSearchParams(window.location.search).get('invite');
+    const inviteToken = pendingInvitation();
     if (inviteToken) redirectTo.searchParams.set('invite', inviteToken);
     // Auth syncs across tabs. The tab opening the email link handles auto-join.
     setInviteAwaitingEmail(inviteToken || '');
@@ -578,11 +585,25 @@ export default function App() {
 
     if (otpError) {
       setInviteAwaitingEmail('');
-      setError(getFriendlyErrorMessage(otpError));
+      setError(otpError.status === 429
+        ? 'Too many login links requested. Please try again later.'
+        : 'We couldn’t send a login link. Check your address and whether email sign-in is available for it.');
       return false;
     }
 
     setInfo(`Magic link sent to ${email}. Open your inbox to continue.`);
+    return true;
+  }
+
+  async function handleGoogleSignIn(token, nonce) {
+    setError('');
+    setInfo('');
+    const { error, data } = await supabase.auth.signInWithIdToken({
+      provider: 'google', token, nonce
+    });
+    if (error || !data.session) return false;
+    // Google completes in this tab, even if a link was previously requested.
+    setInviteAwaitingEmail('');
     return true;
   }
 
@@ -781,14 +802,11 @@ export default function App() {
     const { data: tripId, error: inviteError } = await supabase.rpc('accept_trip_invitation', {
       p_token: token
     });
+    if (activeUser.current !== session.user.id) return false;
 
     // A home refresh remounts the invite form. Consume a finished URL before refreshing.
     if (!inviteError || /already (a member|used|accepted)/.test(inviteError.message || '')) {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('invite') === token) {
-        url.searchParams.delete('invite');
-        window.history.replaceState({}, '', url);
-      }
+      finishInvitation(token);
     }
 
     if (inviteError) {
@@ -804,11 +822,14 @@ export default function App() {
         await loadHomeData('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
         return true;
       }
-      setError(getFriendlyErrorMessage(inviteError));
+      setError(msg.includes('different email')
+        ? 'This invitation is for a different email. Sign out and use the account that was invited.'
+        : getFriendlyErrorMessage(inviteError));
       return false;
     }
 
     await loadHomeData();
+    if (activeUser.current !== session.user.id) return false;
     if (tripId) await loadTripData(tripId, 'Invitation accepted.');
     else setInfo('Invitation accepted.');
     return true;
@@ -1299,22 +1320,23 @@ export default function App() {
     [expenses]
   );
   const memberMap = useMemo(() => Object.fromEntries(members.map((member) => [member.id, member.name])), [members]);
-  const headerAccountSlot = !isLocalMode && session?.user ? (
+  if (!isLocalMode && (authLoading || !session?.user)) {
+    return authLoading
+      ? <main className="sign-in"><p role="status">Checking sign-in…</p></main>
+      : <SignIn onGoogle={handleGoogleSignIn} onSendOtp={handleSendOtp} info={info} error={error} />;
+  }
+
+  const headerAccountSlot = !isLocalMode ? (
     <AuthPanel
       session={session}
       profile={currentProfile}
-      onSendOtp={handleSendOtp}
       onLogout={handleLogout}
       onUpdateDisplayName={handleUpdateDisplayName}
-      compact
     />
   ) : null;
 
   /*
-   * Page layout. From the top: the header; the sign-in card (Supabase
-   * mode, signed out); the notices - demo-mode note, "Checking
-   * authentication...", then the info and error banners; and finally the
-   * content.
+   * Signed-in or demo layout with the header, notices and trip content.
    * While `loading` is true the content is a loading card. Otherwise:
    * - Group view (a trip is open): group header; members and the add-expense form; the access panel (Supabase mode,
    *   user is a member); balances; expense history.
@@ -1324,21 +1346,11 @@ export default function App() {
     <div className="app-shell">
       <main className="container stack xl">
         <Header isLocalMode={isLocalMode} accountSlot={headerAccountSlot} />
-        {!isLocalMode && !session?.user ? (
-          <AuthPanel
-            session={session}
-            profile={currentProfile}
-            onSendOtp={handleSendOtp}
-            onLogout={handleLogout}
-            onUpdateDisplayName={handleUpdateDisplayName}
-          />
-        ) : null}
         {isLocalMode ? (
           <div className="info-banner">
             Running in local demo mode. Add Supabase values to <code>.env</code> when you are ready to persist shared trip data.
           </div>
         ) : null}
-        {authLoading ? <div className="card"><p>Checking authentication...</p></div> : null}
         {info && !error ? <div className="info-banner feedback" role="status">{info}</div> : null}
         {error ? <div className="error-banner feedback" role="alert">{error}</div> : null}
         {loading ? <div className="card"><p>Loading trip data...</p></div> : (
