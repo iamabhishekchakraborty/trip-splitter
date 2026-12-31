@@ -56,6 +56,50 @@ input[type="checkbox"] {
 }
 label { display: grid; gap: 0.45rem; font-size: var(--text-sm); }
 .app-shell { padding: var(--space-4); }
+.sign-in {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  padding: 1rem;
+  background: radial-gradient(ellipse at top, #d9eeea, transparent 68%);
+}
+.login-card {
+  width: min(100%, 28rem);
+  min-width: 0;
+  display: grid;
+  justify-items: center;
+  gap: 1rem;
+  padding: clamp(1.25rem, 6vw, 2.5rem);
+  border: 1px solid var(--color-border);
+  border-radius: 1.5rem;
+  background: white;
+  box-shadow: 0 18px 52px rgba(12, 78, 84, 0.1);
+  color: #53534e;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.login-card img { clip-path: inset(2px); }
+.login-card h1 { color: var(--color-text); font-size: 2rem; letter-spacing: -0.035em; line-height: 1.1; }
+.login-intro { max-width: 34ch; margin-bottom: 0.5rem; text-wrap: balance; }
+.google-button, .login-card details { width: 100%; min-width: 0; }
+.google-button:empty { height: 0; margin-bottom: -1rem; }
+.login-card summary { color: var(--color-primary); cursor: pointer; padding: 0.7rem 0; font-weight: 600; }
+.login-card form { text-align: left; font-size: 0.875rem; }
+.login-card input { font-size: 1rem; }
+.login-card footer, .login-note { font-size: 0.875rem; }
+.login-card footer {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border);
+}
+.login-card a { color: var(--color-primary); text-underline-offset: 0.2em; }
 .container { max-width: 1080px; margin: 0 auto; }
 .stack { display: grid; align-content: start; gap: var(--space-4); }
 .stack.compact { gap: var(--space-3); }

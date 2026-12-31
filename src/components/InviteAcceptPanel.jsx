@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { pendingInvitation } from '../lib/inviteLink';
 
 /**
  * Pulls the invitation token out of whatever the user pasted. The admin screen
@@ -38,7 +39,7 @@ function extractInviteToken(value) {
  * @param {(token: string) => Promise<boolean>} props.onAcceptInvite - Calls the `accept_trip_invitation` RPC. Resolves `true` when the invitation was accepted or the token is finished with (the "already used" and "already a member" soft outcomes), and `false` on a real error. The busy state is still cleared via `finally` if it throws.
  */
 export default function InviteAcceptPanel({ disabled, inviteAwaitingEmail, onAcceptInvite }) {
-  const [urlToken] = useState(() => new URLSearchParams(window.location.search).get('invite') || '');
+  const [urlToken] = useState(pendingInvitation);
   const [token, setToken] = useState(urlToken);
   const [busy, setBusy] = useState(false);
   const autoSubmittedRef = useRef(false); // see file header: synchronous guard against double auto-submit
@@ -50,7 +51,8 @@ export default function InviteAcceptPanel({ disabled, inviteAwaitingEmail, onAcc
   }, [urlToken, inviteAwaitingEmail, disabled]);
 
   /**
-   * Accepts `t` (or the current input when `t` is omitted) after reducing it to a bare token (a pasted invite link is cut down to its `invite=` value, see `extractInviteToken`); an empty value is ignored. Shows the busy state while `onAcceptInvite` runs. If it resolves to `false` (a real error, which `App.jsx` shows in a banner) the input and the `?invite=` in the address bar are kept so it can be retried. Otherwise - accepted, or one of the soft outcomes such as "already used" - it clears the input and removes `?invite=` from the address bar without reloading the page. The busy state is cleared in a `finally`, so it resets even if the call throws.
+   * Keep the pending invitation available for retry on a real error.
+   * App clears finished invitations from the current history entry.
    *
    * @param {string} [t] - A token to accept; the auto-submit effect passes the token it has just read.
    * @returns {Promise<void>}
@@ -61,7 +63,6 @@ export default function InviteAcceptPanel({ disabled, inviteAwaitingEmail, onAcc
     setBusy(true);
     try {
       const done = await onAcceptInvite(trimmed);
-      // Keep the token (and the ?invite= in the address bar) if accepting failed, so it can be retried.
       if (done === false) return;
       setToken('');
     } finally {

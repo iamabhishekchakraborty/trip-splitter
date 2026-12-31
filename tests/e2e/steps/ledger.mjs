@@ -111,6 +111,35 @@ Then('the three downloads agree on the trip, payments and settlement', async fun
   await this.attach(pdf, 'application/pdf');
 });
 
+When('the payer and recipient both change their display names', async function () {
+  await rpc(this.actors.Rahul, 'update_my_display_name', { p_display_name: 'Raj' });
+  await rpc(this.actors.Owner, 'update_my_display_name', { p_display_name: 'Priya' });
+});
+
+Then('the history and downloads show the current names for the saved settlement', async function () {
+  const page = await this.open('Owner');
+  const payment = page.locator('.settlement-item');
+  const title = 'Settlement: Raj paid Priya';
+  await expect(payment.locator('strong').first()).toHaveText('💸 ' + title);
+  await expect(page.locator('.summary-row strong')).toHaveText([money(0), money(0)]);
+  await button(payment, 'Edit').click();
+  await expect(payment.getByLabel('Description')).toHaveValue(title);
+  await payment.getByLabel('Expense date').fill('2026-12-01');
+  await button(payment, 'Save changes').click();
+  await expect(payment.getByText('Expense date 01 Dec 2026')).toBeVisible();
+
+  const prefix = 'goa-' + this.id;
+  const csv = await download(page, 'Expense CSV', prefix + '-expenses', 'csv');
+  const rows = parse(csv, { columns: true });
+  expect(rows.find(row => row.Type === 'Settlement').Description).toBe(title);
+  const pdf = await download(page, 'PDF report', prefix + '-report', 'pdf');
+  expect((await readReport(pdf)).join(' ')).toContain(title);
+  await this.attach(pdf, 'application/pdf');
+
+  const ledger = await rpc(this.actors.Owner, 'trip_ledger', { p_trip_id: this.trip });
+  expect(ledger.expenses.find(e => e.is_settlement).description).toBe('Settlement: Rahul paid Owner');
+});
+
 When('Rahul deletes {string}', async function (description) {
   const page = this.actors.Rahul.page;
   page.once('dialog', dialog => dialog.accept());

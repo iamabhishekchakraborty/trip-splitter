@@ -1,4 +1,4 @@
-import { formatAmount, formatDateTime, formatExpenseDate, localDateStamp } from '../src/lib/format.js';
+import { formatAmount, formatDateTime, formatExpenseDate, formatExpenseDescription, localDateStamp } from '../src/lib/format.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { expenseFieldErrors, buildEqualSplits, computeMemberSummary, simplifySettlements, validateExpense } from '../src/lib/balances.js';
@@ -30,6 +30,18 @@ test('suggested payments settle every individual balance', () => {
     paid_by: t.fromId, amount: t.amount, is_settlement: true, splits: [{ member_id: t.toId, share_amount: t.amount }]
   }));
   assert.ok(computeMemberSummary(members, [expense, ...payments]).every(m => m.balance === 0));
+});
+
+test('generated settlement titles follow participant IDs without rewriting the ledger', () => {
+  const description = 'Settlement: Member 123456 paid Member 654321';
+  const payment = Object.freeze({ is_settlement: true, description, paid_by: 'a', splits: [{ member_id: 'b' }] });
+  const names = { a: 'Asha', b: 'Ravi (2)' };
+  assert.equal(formatExpenseDescription(payment, names), 'Settlement: Asha paid Ravi (2)');
+  assert.equal(formatExpenseDescription(payment, { a: 'Asha' }), description);
+  assert.equal(formatExpenseDescription({ ...payment, splits: [] }, names), description);
+  assert.equal(formatExpenseDescription({ ...payment, is_settlement: false }, names), description);
+  const note = 'Settlement: cash at checkout';
+  assert.equal(formatExpenseDescription({ ...payment, description: note }, names), note);
 });
 
 test('CSV preserves numeric negatives, neutralizes formula text, and quotes separators', () => {

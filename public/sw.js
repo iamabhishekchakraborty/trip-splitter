@@ -7,15 +7,15 @@
  *   (`skipWaiting`).
  * - activate: deletes caches left by any other `CACHE_VERSION` and takes
  *   control of open pages immediately (`clients.claim`).
- * - fetch: only same-origin GET requests are handled. Supabase API and
- *   auth calls, and every non-GET request, go straight to the network
+ * - fetch: only same-origin GET requests without query strings are handled.
+ *   Supabase API calls, invitation links and non-GET requests go to the network
  *   untouched. Handled requests are network-first: while online the
  *   response always comes from the network (so a new deploy's hashed
  *   JS/CSS is picked up immediately) and a copy is stored; if the
  *   network fails, the stored copy is served, and a page navigation
  *   with no stored copy gets the cached `/index.html`.
  *
- * Because every same-origin GET response is stored - not just the
+ * Because matching same-origin GET responses are stored beyond the
  * `APP_SHELL` list - a visit while online also caches the built JS and
  * CSS, which is what lets the app start offline afterwards. Responses
  * are stored without checking `response.ok`, and the cache is only
@@ -28,7 +28,7 @@
 // Trip Splitter — app shell service worker
 // Scope: cache the static app shell only. Never touches API/auth calls.
 /** Name of the current cache. Changing it makes `activate` delete every older cache. */
-const CACHE_VERSION = 'trip-splitter-shell-v2';
+const CACHE_VERSION = 'trip-splitter-shell-v3';
 
 /** Files fetched and cached when the worker installs: the page itself, the manifest and the icons. */
 const APP_SHELL = [
@@ -69,7 +69,9 @@ self.addEventListener('fetch', (event) => {
   // Only ever handle same-origin GET requests.
   // Anything else (Supabase API/auth calls, POST/PUT/DELETE, fonts CDN, etc.)
   // passes straight through to the network, untouched by the cache.
-  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) {
+  // A query can contain an invitation or a sign-in code. Never cache those URLs.
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin || url.search) {
     return;
   }
 

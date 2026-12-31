@@ -1,4 +1,4 @@
-import { formatAmount, formatExpenseDate, formatDateTime } from '../lib/format';
+import { formatAmount, formatExpenseDate, formatDateTime, formatExpenseDescription } from '../lib/format';
 /**
  * Expense history: one card per expense (settlements styled
  * distinctly - money-with-wings icon, "Settlement" chip - per
@@ -75,7 +75,7 @@ export default function ExpensesList({
       return;
     }
 
-    setDescription(expense.description);
+    setDescription(formatExpenseDescription(expense, memberMap));
     setAmount(String(expense.amount));
     setExpenseDate(expense.expense_date);
     setPaidBy(expense.paid_by);
@@ -87,7 +87,7 @@ export default function ExpensesList({
       member_id: split.member_id,
       share_amount: split.share_amount
     })));
-  }, [editingExpenseId, expenses]);
+  }, [editingExpenseId, expenses, memberMap]);
 
   useEffect(() => {
     if (!editingExpenseId) return;
@@ -100,10 +100,10 @@ export default function ExpensesList({
       // editing a settlement's amount work correctly, while editing
       // anything else (date, description) leaves the split
       // numerically untouched, same as before.
-      setManualSplits((current) => {
-        const recipientId = current[0]?.member_id;
-        return recipientId ? [{ member_id: recipientId, share_amount: amount }] : current;
-      });
+      // The previous form's split calculation may have cleared manualSplits
+      // while opening the editor. The fixed selection comes from the record.
+      const recipientId = selectedMemberIds[0];
+      if (recipientId) setManualSplits([{ member_id: recipientId, share_amount: amount }]);
       return;
     }
 
@@ -165,8 +165,10 @@ export default function ExpensesList({
       splits = sameAllocation ? original.splits : buildEqualSplits(selectedMemberIds, amount);
     }
 
+    // Editing the date or amount alone must not rewrite a saved settlement title.
+    const unchanged = original && description.trim() === formatExpenseDescription(original, memberMap);
     const didSave = await onEditExpense(editingExpenseId, {
-      description: description.trim(),
+      description: unchanged ? original.description : description.trim(),
       amount: Number(amount),
       expense_date: expenseDate,
       paid_by: paidBy,
@@ -190,8 +192,10 @@ export default function ExpensesList({
             <div className="row between wrap-gap">
               <div className="stack mini">
                 <strong>
-                  {expense.is_settlement ? '\ud83d\udcb8 ' : ''}{expense.description}
-                  {expense.is_settlement ? <span className="chip subtle settlement-chip">Settlement</span> : null}
+                  {expense.is_settlement ? '\ud83d\udcb8 ' : ''}{formatExpenseDescription(expense, memberMap)}
+                  {expense.is_settlement && !expense.description?.startsWith('Settlement: ') && (
+                    <span className="chip subtle settlement-chip">Settlement</span>
+                  )}
                 </strong>
                 <p className="muted">
                   Paid by {memberMap[expense.paid_by] || 'Unknown'} - {expense.is_settlement ? 'Settlement payment' : expense.split_type}

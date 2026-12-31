@@ -15,6 +15,13 @@ Feature: Shared expense ledger and downloads
     Then both accounts see zero balances and 16000 in spending
     And the three downloads agree on the trip, payments and settlement
 
+  @ledger @exports @reporting
+  Scenario: A settlement follows both members' display names after payment
+    When Owner records "Cab" for 100
+    And Rahul records the suggested payment from a fresh ledger
+    And the payer and recipient both change their display names
+    Then the history and downloads show the current names for the saved settlement
+
   @ledger @validation
   Scenario: Custom shares must add up before saving
     When Rahul enters a manual split with a missing rupee

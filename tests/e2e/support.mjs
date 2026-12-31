@@ -1,7 +1,7 @@
 import { BeforeAll, AfterAll, Before, After, Status, setDefaultTimeout } from '@cucumber/cucumber';
 import { chromium, firefox, webkit, expect } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
-import { api, app, cleanup, provision, rpc, startLocal } from './local.mjs';
+import { api, app, cleanup, googleScript, provision, rpc, startLocal } from './local.mjs';
 
 let browser, server;
 setDefaultTimeout(45000);
@@ -38,6 +38,8 @@ Before(function () {
     context.setDefaultTimeout(10000);
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
+      // Email scenarios also exercise the fallback when Google is blocked.
+      if (url.href === googleScript) return route.abort();
       if (url.origin === 'https://api.fontshare.com' && route.request().resourceType() === 'stylesheet') {
         return route.fulfill({ contentType: 'text/css', body: '' });
       }
