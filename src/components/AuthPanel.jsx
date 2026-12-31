@@ -24,13 +24,13 @@ export default function AuthPanel({ session, profile, onLogout, onUpdateDisplayN
         <label>
           <span>Display name</span>
           <input
-            required pattern=".*\S.*" title="Enter a display name" maxLength={80}
+            required disabled={!profile} pattern=".*\S.*" title="Enter a display name" maxLength={80}
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="Your name"
           />
         </label>
-        <button type="submit">Save</button>
+        <button type="submit" disabled={!profile}>Save</button>
       </form>
       <button className="secondary-button" type="button" onClick={onLogout}>
         Sign out

@@ -2,15 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { googleEnabled, renderGoogleButton } from '../lib/google';
 import { hideInvitation, pendingInvitation } from '../lib/inviteLink';
 
+const googleErrors = {
+  blocked: 'Google sign-in can’t open a pop-up. Check your browser or extension settings for this site, then refresh the page.',
+  unavailable: 'Google sign-in couldn’t load. Open this page in your browser and refresh to try again.'
+};
+
 export default function SignIn({ onGoogle, onSendOtp, info, error }) {
   const [invited] = useState(() => Boolean(pendingInvitation()));
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState('');
   const [failed, setFailed] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [loading, setLoading] = useState(googleEnabled);
+  const [googleStatus, setGoogleStatus] = useState(googleEnabled ? 'loading' : 'off');
+  const googleUnavailable = !googleEnabled || Boolean(googleErrors[googleStatus]);
   const button = useRef(null);
-  const emailOption = useRef(null);
 
   useEffect(() => {
     hideInvitation();
@@ -30,13 +35,14 @@ export default function SignIn({ onGoogle, onSendOtp, info, error }) {
       setFailed('Google sign-in didn’t finish. Please try again.');
       setAttempt(n => n + 1);
     }
-    renderGoogleButton(container, exchange, controller.signal).catch(() => {
+    setGoogleStatus('loading');
+    function updateGoogleStatus(status) {
       if (controller.signal.aborted) return;
-      emailOption.current.open = true;
-      setFailed('Google sign-in couldn’t load. Open this page in your browser and refresh to try again.');
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
+      setGoogleStatus(status);
+      if (status !== 'ready') setFailed(googleErrors[status] || '');
+    }
+    renderGoogleButton(container, exchange, controller.signal, updateGoogleStatus)
+      .catch(() => updateGoogleStatus('unavailable'));
     return () => {
       controller.abort();
       container.replaceChildren();
@@ -66,16 +72,23 @@ export default function SignIn({ onGoogle, onSendOtp, info, error }) {
         {invited && (
           <p className="info-banner">Sign in to join this trip. If you were invited by email, use that address.</p>
         )}
-        {loading && <p role="status">Loading Google sign-in…</p>}
-        {googleEnabled && <div className="google-button" ref={button} hidden={Boolean(busy)} />}
+        {googleStatus === 'loading' && <p role="status">Loading Google sign-in…</p>}
+        {googleEnabled && <div className="google-button" ref={button} hidden={Boolean(busy) || googleUnavailable} />}
+        {googleStatus === 'clicked' && !busy && (
+          <p className="login-note">No pop-up? Check your browser or extension settings for this site, then try again.</p>
+        )}
+        {!googleUnavailable && googleStatus !== 'loading' && !busy && (
+          <p className="login-note">Trip members will see your Google name unless you’ve chosen a display name. You can edit it in Account.</p>
+        )}
         {busy === 'google' && <p role="status">Signing in…</p>}
-        <details ref={emailOption} open={!googleEnabled}>
+        {failed && <p className="error-banner" role="alert">{failed}</p>}
+        <details open={googleUnavailable}>
           <summary>{googleEnabled ? 'Existing email sign-in' : 'Sign in with email'}</summary>
           <form className="stack compact" onSubmit={sendLink}>
             <p id="email-help">Only addresses set up for email sign-in can receive a login link.</p>
             <label>
               Email address
-              <input type="email" autoComplete="email" required aria-describedby="email-help"
+              <input type="email" name="email" autoComplete="email" required aria-describedby="email-help"
                 value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" />
             </label>
             <button type="submit" disabled={Boolean(busy)}>
@@ -83,8 +96,8 @@ export default function SignIn({ onGoogle, onSendOtp, info, error }) {
             </button>
           </form>
         </details>
-        {failed || error ? <p className="error-banner" role="alert">{failed || error}</p>
-          : info && <p className="info-banner" role="status">{info}</p>}
+        {!failed && (error ? <p className="error-banner" role="alert">{error}</p>
+          : info && <p className="info-banner" role="status">{info}</p>)}
         <p className="login-note">No password required.</p>
         <footer>
           <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>

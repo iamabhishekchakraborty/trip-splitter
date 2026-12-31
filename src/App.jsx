@@ -41,6 +41,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Header from './components/Header';
 import AuthPanel from './components/AuthPanel';
 import SignIn from './components/SignIn';
+import { googleDisplayName } from './lib/google';
 import { finishInvitation, pendingInvitation } from './lib/inviteLink';
 import HomeView from './components/HomeView';
 import InviteAcceptPanel from './components/InviteAcceptPanel';
@@ -223,6 +224,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(hasSupabaseConfig);
   const activeUser = useRef(null);
+  const googleLogin = useRef(null);
   const [pdfExporting, setPdfExporting] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -272,7 +274,7 @@ export default function App() {
     setGroupPastInvites([]);
   }
 
-  async function loadHomeData(notice = '') {
+  async function loadHomeData(notice = '', profileReady) {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
@@ -283,12 +285,13 @@ export default function App() {
       if (isLocalMode) {
         rows = loadLocalHomeData().trips.map(trip => ({ ...trip, accessRole: 'owner' }));
       } else if (session?.user) {
-        const result = await supabase.rpc('trip_home_summaries').throwOnError();
+        // Fetch in parallel, but let the profile settle before automatic invitation acceptance.
+        const [result] = await Promise.all([supabase.rpc('trip_home_summaries').throwOnError(), profileReady]);
         rows = result.data;
       }
       if (sequence !== loadSequence.current) return;
       setTrips(rows);
-      setInfo(notice);
+      if (notice) setInfo(notice);
       setMembershipByTrip(Object.fromEntries(rows.map(trip => [trip.id, trip.accessRole])));
     } catch (err) {
       if (sequence === loadSequence.current) {
@@ -312,10 +315,11 @@ export default function App() {
    * other error becomes an error banner and leaves the current profile
    * unchanged.
    *
-   * @param {Object|null} [activeSession=session] - The session to load for. The auth effects pass the session they have just received explicitly, because the `session` state has not been updated yet at that moment.
+   * @param {Object} activeSession - Session for this account.
+   * @param {Promise|null} login - Explicit Google sign-in in this tab, if any.
    * @returns {Promise<void>}
    */
-  async function loadCurrentProfile(activeSession = session) {
+  async function loadCurrentProfile(activeSession, login) {
     if (isLocalMode || !activeSession?.user?.id) {
       setCurrentProfile(null);
       return;
@@ -372,10 +376,21 @@ export default function App() {
       return;
     }
 
-    setCurrentProfile({
-      ...profile,
-      display_name: profile.display_name || defaultName
-    });
+    if (login && !profileWithDisplayNameRes.error && (!profile.display_name || profile.display_name === defaultName)) {
+      const user = await login;
+      if (activeUser.current !== profile.user_id) return;
+      const name = user?.id === profile.user_id && googleDisplayName(user);
+      if (name && name !== defaultName) {
+        // Bound the optional save so a slow connection cannot stall joining a trip.
+        const saved = await supabase.rpc('update_my_display_name', { p_display_name: name })
+          .abortSignal(AbortSignal.timeout?.(8000))
+          .single();
+        if (activeUser.current !== profile.user_id) return;
+        // A failed optional rename must never prevent access to the trip.
+        if (saved.data?.user_id === profile.user_id) profile = saved.data;
+      }
+    }
+    setCurrentProfile({ ...profile, display_name: profile.display_name || defaultName });
   }
 
   async function loadTripData(tripId, notice = '') {
@@ -498,7 +513,12 @@ export default function App() {
    */
   useEffect(() => {
     if (isLocalMode) return;
-    loadHomeData(session?.user ? '' : signOutNotice.current);
+    // Consume the exchange once, outside the auth listener. Restored sessions
+    // and email sign-ins must not import a linked Google identity's name.
+    const login = googleLogin.current;
+    googleLogin.current = null;
+    const profileReady = session?.user && loadCurrentProfile(session, login);
+    loadHomeData(session?.user ? '' : signOutNotice.current, login ? profileReady : null);
     signOutNotice.current = '';
   }, [isLocalMode, session?.user?.id]);
 
@@ -541,12 +561,6 @@ export default function App() {
       window.removeEventListener('online', checkAccess);
     };
   }, [isLocalMode, selectedTripId, session?.user?.id, currentRole, archived, loading, error]);
-
-  // Keep database calls outside the Supabase auth listener.
-  useEffect(() => {
-    if (isLocalMode || !session?.user?.id) return;
-    loadCurrentProfile(session);
-  }, [isLocalMode, session?.user?.id]);
 
   /**
    * Sends the sign-in email (a magic link). Does nothing in local mode.
@@ -598,10 +612,15 @@ export default function App() {
   async function handleGoogleSignIn(token, nonce) {
     setError('');
     setInfo('');
-    const { error, data } = await supabase.auth.signInWithIdToken({
+    // Supabase can publish the session before signInWithIdToken resolves.
+    const login = supabase.auth.signInWithIdToken({
       provider: 'google', token, nonce
-    });
-    if (error || !data.session) return false;
+    }).then(({ data, error }) => error ? null : data.session?.user, () => null);
+    googleLogin.current = login;
+    if (!(await login)) {
+      if (googleLogin.current === login) googleLogin.current = null;
+      return false;
+    }
     // Google completes in this tab, even if a link was previously requested.
     setInviteAwaitingEmail('');
     return true;

@@ -29,12 +29,15 @@ function loadGoogle() {
 }
 
 // Google receives the digest. Only Supabase receives the original random nonce.
-export async function renderGoogleButton(container, onCredential, signal) {
+export async function renderGoogleButton(container, onCredential, signal, onPopup) {
+  // Some extensions remove window.open entirely. Don't open a test window.
+  if (typeof window.open !== 'function') return onPopup('blocked');
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce));
   if (signal.aborted) return;
   const id = await loadGoogle();
   if (signal.aborted) return;
+  if (typeof window.open !== 'function') return onPopup('blocked');
   let consumed = false;
   id.initialize({
     client_id: clientId,
@@ -49,6 +52,27 @@ export async function renderGoogleButton(container, onCredential, signal) {
   });
   id.renderButton(container, {
     type: 'standard', size: 'large', text: 'continue_with',
+    click_listener() {
+      if (signal.aborted || consumed) return;
+      // A callable window.open does not guarantee that a window appeared.
+      if (typeof window.open === 'function') return onPopup('clicked');
+      consumed = true;
+      onPopup('blocked');
+    },
     width: Math.min(container.clientWidth, 400)
   });
+  onPopup('ready');
+}
+
+// Use provider data only for presentation. Never derive a name from an address.
+export function googleDisplayName(user) {
+  const identity = user.identities?.find(entry => entry.provider === 'google');
+  const data = identity?.identity_data;
+  const metadata = user.app_metadata?.provider === 'google' ? user.user_metadata : null;
+  for (const value of [data?.full_name, data?.name, metadata?.full_name, metadata?.name]) {
+    if (typeof value !== 'string') continue;
+    const name = value.trim().replace(/\s+/gu, ' ');
+    if (name.length <= 80 && /\p{L}/u.test(name) && !/[@＠\p{Cc}\p{Bidi_Control}]/u.test(name)) return name;
+  }
+  return '';
 }

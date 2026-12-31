@@ -1,8 +1,8 @@
 import { Given, When, Then } from '@cucumber/cucumber';
 import { expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { api, app, googleClient, googleScript } from '../local.mjs';
-import { button } from './access.mjs';
+import { api, app, googleClient, googleScript, rpc } from '../local.mjs';
+import { button, roster } from './access.mjs';
 
 // Stand in for the external SDK only in Playwright. Simulate a double callback.
 const sdk = `
@@ -13,6 +13,7 @@ const sdk = `
       const button = document.createElement('button');
       button.textContent = options.text === 'continue_with' ? 'Continue with Google' : 'Unexpected label';
       button.onclick = () => {
+        options.click_listener?.();
         if (window.cancelPopup) return;
         const response = { credential: 'fixture-' + config.nonce };
         config.callback(response);
@@ -23,9 +24,12 @@ const sdk = `
   } } };
 `;
 
-async function visit(world, url) {
+async function visit(world, url, blockPopup = false) {
   const page = world.visitor = await world.newPage();
-  world.requests = world.exchanges = world.claims = 0;
+  world.requests = world.exchanges = world.claims = world.nameWrites = 0;
+  if (blockPopup) await page.addInitScript(() => {
+    if (!sessionStorage.popupRestored) window.open = undefined;
+  });
   const used = new Set();
   await page.route(googleScript, route => {
     world.requests++;
@@ -48,9 +52,11 @@ async function visit(world, url) {
   });
   page.on('request', request => {
     if (request.url().startsWith(api + '/rest/v1/rpc/accept_trip_invitation')) world.claims++;
+    if (request.url().startsWith(api + '/rest/v1/rpc/update_my_display_name')) world.nameWrites++;
   });
   if (url !== app) await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(url);
+  if (blockPopup) return;
   await expect(button(page, 'Continue with Google')).toBeVisible();
   expect(await page.evaluate(() => {
     const config = window.google.accounts.id.config;
@@ -63,6 +69,98 @@ async function visit(world, url) {
 
 Given('a signed-out visitor with the simulated Google button', async function () {
   await visit(this, app);
+});
+
+Given("a browser extension prevents pop-ups on Priya's invitation", async function () {
+  const invite = await this.invite('Owner', 'Priya', 'member');
+  await visit(this, app + '/?invite=' + invite.token, true);
+});
+
+When('an extension removes pop-up support just before the click', async function () {
+  await this.visitor.evaluate(() => { window.open = undefined; });
+  await button(this.visitor, 'Continue with Google').click();
+});
+
+async function expectPopupRecovery(page) {
+  await expect(page.getByRole('alert')).toContainText(/pop-up.*extension.*refresh/);
+  await expect(button(page, 'Continue with Google')).toBeHidden();
+  await expect(button(page, 'Send login link')).toBeEnabled();
+}
+
+Then('Google sign-in offers recovery without submitting a credential', async function () {
+  await expectPopupRecovery(this.visitor);
+  expect([this.requests, this.exchanges]).toEqual([1, 0]);
+});
+
+Then('the visitor sees recovery instructions and can still request an email link', async function () {
+  const page = this.visitor;
+  await expectPopupRecovery(page);
+  await expect(page.getByText(/Sign in to join this trip/)).toBeVisible();
+  expect(new URL(page.url()).search).toBe('');
+  expect([this.requests, this.exchanges, this.claims]).toEqual([0, 0, 0]);
+});
+
+When('pop-ups are restored and the visitor refreshes', async function () {
+  await this.visitor.evaluate(() => { sessionStorage.popupRestored = 'yes'; });
+  await this.visitor.reload();
+  await expect(button(this.visitor, 'Continue with Google')).toBeVisible();
+  await expect(this.visitor.getByText(/Sign in to join this trip/)).toBeVisible();
+});
+
+Given(/^Priya has a generated label and (a Google name|an email address for a Google name)$/, async function (kind) {
+  const actor = await this.actor('Priya');
+  this.neutralName = 'Member ' + actor.id.slice(0, 6);
+  await rpc(actor, 'update_my_display_name', { p_display_name: this.neutralName });
+  const full_name = kind === 'a Google name' ? '  Priya   D’Souza  ' : actor.email;
+  actor.session.user.identities.push({ provider: 'google', identity_data: { full_name } });
+});
+
+Given('the display name service is unavailable', async function () {
+  await this.visitor.route(api + '/rest/v1/rpc/update_my_display_name*', route =>
+    route.fulfill({ status: 403, json: { message: 'Synthetic rejection' } }));
+});
+
+Then("restoring Priya's session leaves the generated label unchanged", async function () {
+  const page = await this.open('Priya');
+  await expect(page.getByLabel('Display name')).toHaveValue(this.neutralName);
+  await expect(roster(page)).toContainText(this.neutralName);
+  await visit(this, app);
+});
+
+When('Priya opens the existing trip', async function () {
+  await button(this.visitor, 'Open').click();
+  await expect(this.visitor.locator('.group-header')).toContainText(this.name);
+  expect(this.claims).toBe(0);
+});
+
+Then("the account and both trip rosters show Priya's Google name", async function () {
+  const name = 'Priya D’Souza';
+  await expect(this.visitor.getByLabel('Display name')).toHaveValue(name);
+  await expect(roster(this.visitor)).toContainText(name);
+  await expect(roster(await this.open('Owner'))).toContainText(name);
+  expect(this.nameWrites).toBe(1);
+});
+
+When('Priya saves a different display name and signs in again with Google', async function () {
+  const page = this.visitor;
+  await page.getByLabel('Display name').fill('Pia');
+  await button(page.locator('.account-compact'), 'Save').click();
+  await expect(roster(page)).toContainText('Pia');
+  await button(page, 'Sign out').click();
+  await signIn(this, 'Priya');
+});
+
+Then('the chosen name is retained without another automatic save', async function () {
+  await expect(this.visitor.getByLabel('Display name')).toHaveValue('Pia');
+  await button(this.visitor, 'Open').click();
+  await expect(roster(this.visitor)).toContainText('Pia');
+  expect(this.nameWrites).toBe(2);
+});
+
+Then('Priya keeps the neutral name in the account and roster', async function () {
+  await expect(this.visitor.getByLabel('Display name')).toHaveValue(this.neutralName);
+  await expect(roster(this.visitor)).toContainText(this.neutralName);
+  await expect(roster(this.visitor)).not.toContainText('@');
 });
 
 Given("a signed-out visitor opens Priya's invitation with the simulated Google button", async function () {
@@ -100,6 +198,8 @@ When('the visitor cancels Google and retries after a rejected credential', async
   const page = this.visitor;
   await page.evaluate(() => { window.cancelPopup = true; });
   await button(page, 'Continue with Google').click();
+  await expect(page.getByText(/No pop-up/)).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
   expect(this.exchanges).toBe(0);
   await page.evaluate(() => { window.cancelPopup = false; });
   await button(page, 'Continue with Google').click();
