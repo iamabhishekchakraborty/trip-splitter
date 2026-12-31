@@ -1,4 +1,4 @@
-import { localDateStamp, summaryName, formatNetStatus, formatSplitType } from './format.js';
+import { localDateStamp, summaryName, formatNetStatus, formatSplitType, formatExpenseDescription } from './format.js';
 
 /** Quotes a CSV field per RFC 4180 if it contains a comma, quote or newline; doubles any internal quotes. `null`/`undefined` become an empty string. */
 export function escapeCsvValue(value) {
@@ -77,7 +77,7 @@ export function downloadExpensesCsv({ tripName, expenses, members }) {
       tripName || 'Trip group',
       expense.is_settlement ? 'Settlement' : 'Expense',
       expense.expense_date || '',
-      expense.description || '',
+      formatExpenseDescription(expense, memberMap),
       formatCurrency(expense.amount),
       memberMap[expense.paid_by] || 'Unknown',
       formatSplitType(expense.split_type),

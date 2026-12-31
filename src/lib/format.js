@@ -6,6 +6,18 @@ export function formatAmount(value) {
   return amount.format(Number(value || 0));
 }
 
+// Older settlements store the names from the day of payment. Use the fixed
+// participant IDs for generated titles and leave free-form descriptions alone.
+export function formatExpenseDescription(expense, memberMap) {
+  const description = expense.description || '';
+  if (!expense.is_settlement || expense.splits?.length !== 1 ||
+      !/^Settlement: .+ paid .+$/u.test(description)) return description;
+
+  const payer = memberMap[expense.paid_by];
+  const recipient = memberMap[expense.splits[0].member_id];
+  return payer && recipient ? `Settlement: ${payer} paid ${recipient}` : description;
+}
+
 // Expense dates are calendar days. Only timestamps follow the viewer's time zone.
 const day = { day: '2-digit', month: 'short', year: 'numeric' };
 const calendar = new Intl.DateTimeFormat('en-IN', { ...day, timeZone: 'UTC' });

@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { formatAmount, formatDateTime, formatExpenseDate, formatNetStatus, formatSplitType, summaryName } from './format.js';
+import { formatAmount, formatDateTime, formatExpenseDate, formatExpenseDescription, formatNetStatus, formatSplitType, summaryName } from './format.js';
 
 const teal = '#01696f';
 const ink = '#222b30';
@@ -28,7 +28,7 @@ function drawLine(pdf, text, x, y, size, color, bold, available) {
 
 export function buildTripPdf({ tripName, totalSpent, memberSummary, settlements, expenses, members }) {
   const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true, putOnlyUsedFonts: true });
-  const names = new Map(members.map(m => [m.id, m.name]));
+  const names = Object.fromEntries(members.map(m => [m.id, m.name]));
   const left = 40;
   const right = pdf.internal.pageSize.width - left;
   const bottom = pdf.internal.pageSize.height - 58;
@@ -122,10 +122,10 @@ export function buildTripPdf({ tripName, totalSpent, memberSummary, settlements,
   for (const e of expenses) {
     const updated = e.updated_at && e.updated_at !== e.created_at ? '   /   Updated ' + formatDateTime(e.updated_at) : '';
     block([
-      { text: e.description, amount: money(e.amount), size: 11, bold: true },
+      { text: formatExpenseDescription(e, names), amount: money(e.amount), size: 11, bold: true },
       { text: formatExpenseDate(e.expense_date) + '   /   ' + (e.is_settlement ? 'Settlement' : formatSplitType(e.split_type)), color: teal },
-      { text: 'Paid by ' + (names.get(e.paid_by) || 'Unknown') },
-      ...e.splits.map(s => ({ text: (e.is_settlement ? 'Received by ' : 'Share for ') + (names.get(s.member_id) || 'Unknown'), amount: money(s.share_amount) })),
+      { text: 'Paid by ' + (names[e.paid_by] || 'Unknown') },
+      ...e.splits.map(s => ({ text: (e.is_settlement ? 'Received by ' : 'Share for ') + (names[s.member_id] || 'Unknown'), amount: money(s.share_amount) })),
       { text: 'Logged ' + formatDateTime(e.created_at) + updated, size: 8, color: muted }
     ]);
   }
