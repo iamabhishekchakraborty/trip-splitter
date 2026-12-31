@@ -100,6 +100,18 @@ Then('the visitor sees recovery instructions and can still request an email link
   expect([this.requests, this.exchanges, this.claims]).toEqual([0, 0, 0]);
 });
 
+Then('the visitor can find the support email without signing in', async function () {
+  const page = this.visitor;
+  const policyOpened = page.waitForEvent('popup');
+  await page.getByRole('link', { name: 'Privacy Policy' }).click();
+  const policy = await policyOpened;
+  const email = 'abhishek.devstudio@gmail.com';
+  const contact = policy.getByRole('link', { name: email, exact: true });
+  await expect(contact).toBeVisible();
+  await expect(contact).toHaveAttribute('href', 'mailto:' + email);
+  await policy.close();
+});
+
 When('pop-ups are restored and the visitor refreshes', async function () {
   await this.visitor.evaluate(() => { sessionStorage.popupRestored = 'yes'; });
   await this.visitor.reload();

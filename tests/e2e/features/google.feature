@@ -10,6 +10,7 @@ Feature: Google popup sign-in and private trips
     Given a private trip with an owner
     And a browser extension prevents pop-ups on Priya's invitation
     Then the visitor sees recovery instructions and can still request an email link
+    And the visitor can find the support email without signing in
     When pop-ups are restored and the visitor refreshes
     And the visitor signs in with Google as Priya
     Then Google sign-in opens the invited trip exactly once
