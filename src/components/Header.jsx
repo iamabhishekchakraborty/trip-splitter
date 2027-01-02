@@ -1,3 +1,5 @@
+import Icon from './Icon';
+
 /**
  * Top-of-page banner: app title, a one-line mode indicator, and a slot
  * for whatever account UI `App.jsx` wants shown on the right (the
@@ -10,14 +12,9 @@
  */
 export default function Header({ isLocalMode, accountSlot }) {
   return (
-    <header className="topbar card">
-      <div>
-        <p className="eyebrow">Trip Splitter</p>
-        <h1>Shared expenses, settled cleanly.</h1>
-        <p className="muted">
-          {isLocalMode ? 'Draft mode with browser-local data.' : 'Live shared data powered by Supabase.'}
-        </p>
-      </div>
+    <header className="topbar">
+      <h1><span className="brand-mark"><Icon name="plane" /></span>Trip Splitter</h1>
+      {isLocalMode && <p className="muted">Draft mode with browser-local data.</p>}
       {accountSlot ? <div className="account-slot">{accountSlot}</div> : null}
     </header>
   );

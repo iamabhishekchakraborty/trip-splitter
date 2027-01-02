@@ -1,3 +1,5 @@
+import Icon from './Icon';
+
 /**
  * The "add expense" form: description, amount, date, payer, split
  * type (equal/manual), and which members participate.
@@ -116,10 +118,7 @@ export default function ExpenseForm({ members, onAddExpense, canAddExpenses, sav
 
   return (
     <section className="card stack">
-      <div>
-        <p className="eyebrow">Add expense</p>
-        <h2>Log a payment</h2>
-      </div>
+      <h2 className="panel-title"><Icon name="receipt" />Log a payment</h2>
       <form noValidate className="stack" onSubmit={handleSubmit}>
         {!members.length ? (
           <p className="muted">

@@ -14,6 +14,11 @@ drop function if exists public.guard_member_write() cascade;
 drop function if exists public.lock_active_trip(uuid);
 drop function if exists public.trip_home_summaries();
 drop function if exists public.trip_invitation_history(uuid);
+drop function if exists public.leave_trip(uuid);
+drop function if exists public.end_trip_membership(uuid, uuid);
+drop function if exists public.my_join_requests();
+drop function if exists public.pending_trip_requests(uuid);
+drop function if exists public.decide_trip_invitation(uuid, uuid, text);
 drop function if exists public.trip_ledger(uuid);
 drop function if exists public.save_expense_with_splits(uuid, text, numeric, uuid, text, date, jsonb, uuid, boolean, uuid, bigint);
 

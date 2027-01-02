@@ -46,7 +46,7 @@ Feature: Shared expense ledger and downloads
 
   @reporting @exports
   Scenario: Three participants can read a long ledger on screen and in the PDF
-    Given Priya joins as an admin
+    Given Priya joins as a member
     And the owner logs twelve three-way payments with a long participant name
     Then a phone and desktop show the ledger without overflowing
     And the downloaded PDF includes each payment exactly once across pages

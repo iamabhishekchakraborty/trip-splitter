@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Icon from './Icon';
 
 /**
  * Shows the trip's member list as chips and a form to add a new (guest)
@@ -19,7 +20,7 @@ import { useState } from 'react';
  * @param {Object} props
  * @param {Array<{id: string, name: string}>} props.members
  * @param {(name: string) => Promise<boolean>} props.onAddMember - Called with the trimmed name on submit. Resolves `false` on failure, which keeps the typed name.
- * @param {boolean} props.canManageMembers - Shows the guest form for active trip admins and owners, and in local mode.
+ * @param {boolean} props.canManageMembers - Shows the guest form for active trip owners and in local mode.
  */
 export default function MembersPanel({ members, onAddMember, canManageMembers }) {
   const [name, setName] = useState('');
@@ -36,10 +37,7 @@ export default function MembersPanel({ members, onAddMember, canManageMembers })
 
   return (
     <section className="card stack members-panel">
-      <div>
-        <p className="eyebrow">Members</p>
-        <h2>Trip group</h2>
-      </div>
+      <h2 className="panel-title"><Icon name="people" />Trip members</h2>
       <div className="chip-row">
         {members.map((member) => (
           <span className="chip" key={member.id}>{member.name}</span>

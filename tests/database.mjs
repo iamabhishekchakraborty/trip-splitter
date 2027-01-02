@@ -19,6 +19,7 @@ function psql(args, sql = '') {
 }
 
 await psql(['--single-transaction', '-f', 'supabase/schema.sql']);
+await psql(['-f', 'supabase/manual-tests/role_migration.sql']);
 await psql(['-f', 'supabase/manual-tests/accept_trip_invitation.sql']);
 await psql(['-f', 'supabase/manual-tests/ledger.sql']);
 await psql(['-f', 'supabase/manual-tests/access.sql']);
@@ -69,10 +70,33 @@ async function race(commands, expectedError) {
 
 await psql([], "insert into trips(id,name) values('" + trip + "','Concurrency " + trip + "');");
 try {
-  await psql([], "insert into trip_memberships(trip_id,user_id,role) values " +
-    accounts.map(id => "('" + trip + "','" + id + "','owner')").join(',') + ' on conflict do nothing;');
+  // Race a direct invitation against its withdrawal before adding a co-owner.
+  const direct = randomUUID();
+  await psql([], `insert into trip_memberships(trip_id,user_id,role) values ('${trip}','${accounts[0]}','owner');
+    insert into trip_invitations(id,trip_id,token,created_by) values ('${direct}','${trip}','${direct}','${accounts[0]}');`);
+  await race([
+    `select decide_trip_invitation('${trip}','${direct}','revoke');`,
+    `select accept_trip_invitation('${direct}');`
+  ], /Invitation (revoked|no longer active)/);
+  assert.equal(await psql([], `select (accepted_at is null) <> (revoked_at is null)
+    and (accepted_at is not null) = exists (select from trip_memberships where trip_id='${trip}' and user_id='${accounts[1]}')
+    from trip_invitations where id='${direct}';`), 't');
+  console.log('Concurrent acceptance and revocation passed.');
+  const addOwners = () => psql([], "insert into trip_memberships(trip_id,user_id,role) values " +
+    accounts.map(id => "('" + trip + "','" + id + "','owner')").join(',') +
+    " on conflict (trip_id,user_id) do update set role='owner';");
+  await addOwners();
+  const invitation = randomUUID();
+  await psql([], `insert into trip_invitations(id,trip_id,token,created_by,requires_approval,requested_by,requested_at)
+    values ('${invitation}','${trip}','${invitation}','${accounts[0]}',true,'${randomUUID()}',now());`);
+  await race(['decline', 'revoke'].map(action =>
+    `select decide_trip_invitation('${trip}','${invitation}','${action}');`), /Invitation no longer active/);
+  await race(accounts.map(() => `select leave_trip('${trip}');`), /Promote another owner before leaving/);
+  assert.equal(await psql([], `select count(*) from trip_memberships where trip_id='${trip}' and role='owner';`), '1');
+  console.log('Concurrent invitation decisions and owner departures passed.');
+  await addOwners();
   // Each owner demotes the other. The second caller must lose owner rights.
-  await race([...accounts].reverse().map(id => "select update_trip_member_role('" + trip + "','" + id + "','member');"), /Only owner can change roles/);
+  await race([...accounts].reverse().map(id => "select update_trip_member_role('" + trip + "','" + id + "','member');"), /Only owners can change roles/);
   assert.equal(await psql([], "select count(*) from trip_memberships where trip_id='" + trip + "' and role='owner';"), '1');
   console.log('Concurrent owner demotions passed.');
 } finally {

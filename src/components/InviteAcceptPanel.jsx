@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { pendingInvitation } from '../lib/inviteLink';
 
 /**
- * Pulls the invitation token out of whatever the user pasted. The admin screen
+ * Pulls the invitation token out of whatever the user pasted. The access panel
  * only offers the full invite link to copy, so people paste the link as often as
  * the bare token: anything containing `invite=<value>` (with or without
  * `https://`, with other parameters around it) is reduced to that value; any

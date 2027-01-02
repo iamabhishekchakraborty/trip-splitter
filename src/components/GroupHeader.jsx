@@ -43,15 +43,16 @@ export default function GroupHeader({
 }) {
   return (
     <section className="group-header card">
-      <button className="secondary-button" type="button" onClick={onBack}>← All groups</button>
-      <div>
-        <p className="eyebrow">{archived ? 'Archived group' : 'Active group'}</p>
-        <h2>{tripName}</h2>
-        <p className="muted">Your role: {role || 'member'}</p>
-      </div>
-      <div className="total-box">
-        <span>Total spent</span>
-        <strong>INR {formatAmount(totalSpent)}</strong>
+      <div className="trip-banner">
+        <div>
+          <button className="back-button" type="button" onClick={onBack}>← All groups</button>
+          <h2>{tripName}</h2>
+          <p>{archived ? 'Archived group' : 'Active group'} · Your role: {role || 'member'}</p>
+        </div>
+        <div className="total-box">
+          <span>Total spent</span>
+          <strong>INR {formatAmount(totalSpent)}</strong>
+        </div>
       </div>
       <div className="export-actions" role="group" aria-label="Export trip report">
         <span className="export-label">Export report</span>

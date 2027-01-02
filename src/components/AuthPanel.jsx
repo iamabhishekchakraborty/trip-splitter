@@ -16,10 +16,11 @@ export default function AuthPanel({ session, profile, onLogout, onUpdateDisplayN
   }
 
   return (
-    <section className="account-compact">
-      <p className="eyebrow">Account</p>
-      <strong>{profile?.display_name || userEmail || 'Signed in user'}</strong>
-      <p className="muted">{userEmail}</p>
+    <section className="account-compact" aria-label="Account">
+      <div>
+        <strong>{profile?.display_name || userEmail || 'Signed in user'}</strong>
+        <p className="muted">{userEmail}</p>
+      </div>
       <form className="inline-form align-end" onSubmit={handleDisplayNameSave}>
         <label>
           <span>Display name</span>
