@@ -33,6 +33,24 @@ Feature: Trip access and role boundaries
     And the archived trip rejects new spending even from the owner
 
   @access-control @ownership
+  Scenario: The sole owner can discover how to leave without submitting a departure
+    Given a private trip with an owner
+    Then the sole owner gets guidance to invite someone when trying to leave
+    Given Rahul joins as a member
+    Then the sole owner gets guidance to promote someone when trying to leave
+
+  @access-control @ownership
+  Scenario Outline: Someone other than the creator can cancel or confirm leaving
+    Given a private trip with an owner
+    And Rahul joins as a <role>
+    Then Rahul can cancel and confirm leaving without a creator warning
+
+    Examples:
+      | role     |
+      | member   |
+      | co-owner |
+
+  @access-control @ownership
   Scenario: A creator leaves and comes back without reclaiming ownership
     Given a private trip with an owner
     And Rahul joins as a co-owner

@@ -164,17 +164,70 @@ Then('the archived trip rejects new spending even from the owner', async functio
   await spend(this, this.actors.Owner, 'Archived groups are read-only');
 });
 
+function trackDepartures(page) {
+  const requests = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/rpc/leave_trip')) {
+      requests.push(request);
+    }
+  });
+  return requests;
+}
+
+Then(/^the sole owner gets guidance to (invite|promote) someone when trying to leave$/, async function (action) {
+  const page = await this.open('Owner');
+  await page.setViewportSize({ width: 360, height: 640 });
+  const requests = trackDepartures(page);
+  const leave = button(row(page, 'Owner'), 'Leave group');
+  const message = action === 'invite' ? 'Invite someone to the group first' : 'choose Owner from the menu';
+  await expect(page.getByText(message, { exact: false })).toBeHidden();
+  await expect(page.getByText('Make another member an owner before leaving.')).toBeHidden();
+  await leave.click();
+  const dialog = page.getByRole('dialog', { name: 'You’re the only owner' });
+  await expect(dialog).toContainText(message);
+  await expect(button(dialog, 'Leave group')).toHaveCount(0);
+  await expect(button(dialog, 'Got it')).toBeFocused();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (action === 'invite') await page.keyboard.press('Escape');
+  else await button(dialog, 'Got it').click();
+  await expect(leave).toBeFocused();
+  await expect(row(page, 'Owner')).toContainText('sole owner');
+  expect(requests).toHaveLength(0);
+});
+
+async function cancelThenLeave(page, tripName, creator) {
+  const requests = trackDepartures(page);
+  const leave = button(page, 'Leave group');
+  await leave.click();
+  const dialog = page.getByRole('dialog', { name: `Leave “${tripName}”?` });
+  await expect(button(dialog, 'Stay in group')).toBeFocused();
+  await expect(dialog).toContainText('expenses and balances will stay');
+  await expect(dialog).toContainText('new invitation to return as a member');
+  if (creator) await expect(dialog).toContainText('permanently give up creator protection');
+  else await expect(dialog).not.toContainText('creator protection');
+  await button(dialog, 'Stay in group').click();
+  await expect(leave).toBeFocused();
+  expect(requests).toHaveLength(0);
+  await leave.click();
+  await button(dialog, 'Leave group').click();
+  await expect(page.getByRole('status')).toContainText('You left the group');
+  await expect(page.locator('.trip-tile, .group-header')).toHaveCount(0);
+  expect(requests).toHaveLength(1);
+}
+
+Then('Rahul can cancel and confirm leaving without a creator warning', async function () {
+  await cancelThenLeave(await this.open('Rahul'), this.name, false);
+  const args = { p_trip_id: this.trip };
+  expect(await rpc(this.actors.Rahul, 'trip_ledger', args)).toBeNull();
+  const ledger = await rpc(this.actors.Owner, 'trip_ledger', args);
+  expect(ledger.memberships.map(m => m.user_id)).toEqual([this.actors.Owner.id]);
+});
+
 When('the creator cancels then confirms leaving', async function () {
   const page = await this.open('Owner');
   this.before = await rpc(this.actors.Owner, 'trip_ledger', { p_trip_id: this.trip });
   await expect(row(page, 'Owner')).toContainText('Creator');
-  page.once('dialog', dialog => dialog.dismiss());
-  await button(page, 'Leave group').click();
-  await expect(page.locator('.group-header')).toBeVisible();
-  page.once('dialog', dialog => dialog.accept());
-  await button(page, 'Leave group').click();
-  await expect(page.getByRole('status')).toContainText('You left the group');
-  await expect(page.locator('.trip-tile, .group-header')).toHaveCount(0);
+  await cancelThenLeave(page, this.name, true);
 });
 
 Then('the creator loses access and the ledger is retained', async function () {

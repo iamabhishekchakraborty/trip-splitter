@@ -1,5 +1,5 @@
 import { formatDateTime } from '../lib/format';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 // Supabase limits each list to the current user's scope. Pending and closed
 // invitations never include a reusable token or the invitee's email.
@@ -24,12 +24,14 @@ export default function GroupAccessPanel({
   const [inviteEmail, setInviteEmail] = useState('');
   const [busyInvite, setBusyInvite] = useState(false);
   const [showPastInvites, setShowPastInvites] = useState(false);
+  const leaveDialog = useRef(null);
   const currentUserId = session?.user?.id;
 
   const ownerCount = useMemo(
     () => memberships.filter((m) => m.role === 'owner').length,
     [memberships]
   );
+  const isSoleOwner = isOwner && ownerCount <= 1;
 
   const sortedMembers = useMemo(
     () => [...memberships].sort((a, b) => {
@@ -106,12 +108,10 @@ export default function GroupAccessPanel({
     if (confirmed) onRemoveMember(membership.user_id);
   }
 
-  function leaveGroup() {
-    const warning = creatorId === currentUserId
-      ? 'You permanently give up creator protection. ' : '';
-    if (window.confirm(`Leave "${tripName}"?\n\n${warning}You’ll lose access immediately. Expenses and balances stay in the group. You can return as a member with a new invitation.`)) {
-      onLeave();
-    }
+  function confirmLeave() {
+    if (isSoleOwner || readOnly || saving) return;
+    leaveDialog.current.close();
+    onLeave();
   }
 
   function revoke(id) {
@@ -196,6 +196,12 @@ export default function GroupAccessPanel({
                   </p>
                 </div>
                 <div className="row wrap-gap">
+                  {isCurrentUser && !readOnly && (
+                    <button type="button" className="danger-button" disabled={saving}
+                      aria-haspopup="dialog" onClick={() => leaveDialog.current.showModal()}>
+                      Leave group
+                    </button>
+                  )}
                   {canManage ? (
                     <select
                       aria-label={`Role for ${membership.display_name || 'member'}`}
@@ -226,9 +232,35 @@ export default function GroupAccessPanel({
 
       {!readOnly && (
         <div className="stack compact">
-          {isOwner && ownerCount === 1
-            ? <p className="muted">Make another member an owner before leaving.</p>
-            : <button type="button" className="danger-button" disabled={saving} onClick={leaveGroup}>Leave group</button>}
+          <dialog ref={leaveDialog} className="card leave-dialog"
+            aria-labelledby="leave-title" aria-describedby="leave-details">
+            <div className="stack">
+              <h2 id="leave-title">{isSoleOwner ? 'You’re the only owner' : `Leave “${tripName}”?`}</h2>
+              <div className="stack compact" id="leave-details">
+                {isSoleOwner ? (
+                  <p>{memberships.length > 1
+                    ? 'Before you leave, choose Owner from the menu next to another member’s name.'
+                    : 'Invite someone to the group first. Once they join, make them an owner before you leave.'}</p>
+                ) : (
+                  <>
+                    {creatorId === currentUserId && <p><strong>You’ll permanently give up creator protection.</strong></p>}
+                    <p>You’ll lose access immediately. Your expenses and balances will stay in the group.</p>
+                    <p>You’ll need a new invitation to return as a member.</p>
+                  </>
+                )}
+              </div>
+              <div className="row wrap-gap">
+                <button type="button" className="secondary-button" onClick={() => leaveDialog.current.close()}>
+                  {isSoleOwner ? 'Got it' : 'Stay in group'}
+                </button>
+                {!isSoleOwner && (
+                  <button type="button" className="danger-button" disabled={saving} onClick={confirmLeave}>
+                    Leave group
+                  </button>
+                )}
+              </div>
+            </div>
+          </dialog>
           <div className="row wrap-gap">
             <h3>{isOwner ? 'Pending join requests' : 'Requests from your invites'} ({requests.length})</h3>
             <button className="secondary-button" type="button" onClick={onRefresh} disabled={saving}>Refresh requests</button>
