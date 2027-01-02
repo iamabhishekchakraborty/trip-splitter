@@ -1,5 +1,6 @@
 import { formatDateTime } from '../lib/format';
 import { useMemo, useRef, useState } from 'react';
+import Icon from './Icon';
 
 // Supabase limits each list to the current user's scope. Pending and closed
 // invitations never include a reusable token or the invitee's email.
@@ -172,13 +173,10 @@ export default function GroupAccessPanel({
 
   return (
     <section className="card stack access-panel">
-      <div>
-        <p className="eyebrow">Group access</p>
-        <h2>Roles and invitations</h2>
-      </div>
+      <h2 className="panel-title"><Icon name="shield" />Roles and invitations</h2>
 
       {/* Members list */}
-      <div className="stack compact">
+      <div className="roster">
         {sortedMembers.length ? sortedMembers.map((membership) => {
           const isCurrentUser = membership.user_id === currentUserId;
           const isLastOwner = membership.role === 'owner' && ownerCount <= 1;
@@ -186,20 +184,28 @@ export default function GroupAccessPanel({
           const canManage = !readOnly && isOwner && !isCurrentUser && !isLastOwner && !protectedCreator;
 
           return (
-            <article className="subdued-panel stack compact" key={membership.user_id}>
-              <div className="row between wrap-gap">
+            <article className="roster-entry" key={membership.user_id}>
+              <div className="member-identity">
+                <span className="avatar" aria-hidden="true">
+                  {Array.from(membership.display_name || 'Member')[0].toUpperCase()}
+                </span>
                 <div className="stack mini">
-                  <strong>{membership.display_name || 'Member'}</strong>
-                  <p className="muted">
-                    Role: {membership.role}{isCurrentUser ? ' (you)' : ''}
-                    {protectedCreator && ' · Creator'}{isLastOwner ? ' · sole owner' : ''}
+                  <div>
+                    <strong>{membership.display_name || 'Member'}</strong>
+                    {isCurrentUser && <span className="muted"> (you)</span>}
+                  </div>
+                  <p className="role-detail">
+                    <span className="role-label"><span className="sr-only">Role: </span>{isLastOwner ? 'sole owner' : membership.role}</span>
+                    {protectedCreator && <span>Creator</span>}
                   </p>
                 </div>
-                <div className="row wrap-gap">
+              </div>
+              {(canManage || (isCurrentUser && !readOnly)) && (
+                <div className="row wrap-gap roster-actions">
                   {isCurrentUser && !readOnly && (
                     <button type="button" className="danger-button" disabled={saving}
                       aria-haspopup="dialog" onClick={() => leaveDialog.current.showModal()}>
-                      Leave group
+                      <Icon name="leave" />Leave group
                     </button>
                   )}
                   {canManage ? (
@@ -224,7 +230,7 @@ export default function GroupAccessPanel({
                     </button>
                   ) : null}
                 </div>
-              </div>
+              )}
             </article>
           );
         }) : <p className="muted">No group users found yet.</p>}
@@ -232,25 +238,26 @@ export default function GroupAccessPanel({
 
       {!readOnly && (
         <div className="stack compact">
-          <dialog ref={leaveDialog} className="card leave-dialog"
+          <dialog ref={leaveDialog} className="leave-dialog" data-blocked={isSoleOwner}
             aria-labelledby="leave-title" aria-describedby="leave-details">
-            <div className="stack">
+            <div className="leave-content">
+              <div className="leave-symbol"><Icon name={isSoleOwner ? 'shield' : 'leave'} /></div>
               <h2 id="leave-title">{isSoleOwner ? 'You’re the only owner' : `Leave “${tripName}”?`}</h2>
               <div className="stack compact" id="leave-details">
                 {isSoleOwner ? (
-                  <p>{memberships.length > 1
-                    ? 'Before you leave, choose Owner from the menu next to another member’s name.'
-                    : 'Invite someone to the group first. Once they join, make them an owner before you leave.'}</p>
+                  memberships.length > 1
+                    ? <p>Before you leave, choose <strong>Owner</strong> from the menu next to another member’s name.</p>
+                    : <p>Invite someone to the group first. Once they join, make them an owner before you leave.</p>
                 ) : (
                   <>
-                    {creatorId === currentUserId && <p><strong>You’ll permanently give up creator protection.</strong></p>}
+                    {creatorId === currentUserId && <p className="creator-warning">You’ll permanently give up creator protection.</p>}
                     <p>You’ll lose access immediately. Your expenses and balances will stay in the group.</p>
                     <p>You’ll need a new invitation to return as a member.</p>
                   </>
                 )}
               </div>
-              <div className="row wrap-gap">
-                <button type="button" className="secondary-button" onClick={() => leaveDialog.current.close()}>
+              <div className="leave-actions">
+                <button type="button" className={isSoleOwner ? 'primary-button' : 'secondary-button'} onClick={() => leaveDialog.current.close()}>
                   {isSoleOwner ? 'Got it' : 'Stay in group'}
                 </button>
                 {!isSoleOwner && (
@@ -259,11 +266,14 @@ export default function GroupAccessPanel({
                   </button>
                 )}
               </div>
+              <button className="dialog-close" aria-label="Close" type="button" onClick={() => leaveDialog.current.close()}>
+                <Icon name="close" />
+              </button>
             </div>
           </dialog>
-          <div className="row wrap-gap">
-            <h3>{isOwner ? 'Pending join requests' : 'Requests from your invites'} ({requests.length})</h3>
-            <button className="secondary-button" type="button" onClick={onRefresh} disabled={saving}>Refresh requests</button>
+          <div className="row wrap-gap between">
+            <h3>{isOwner ? 'Pending join requests' : 'Requests from your invites'} <span className="count">{requests.length}</span></h3>
+            <button className="refresh-button" type="button" aria-label="Refresh requests" title="Refresh requests" onClick={onRefresh} disabled={saving}><Icon name="refresh" />Refresh</button>
           </div>
           {requests.map(request => (
             <article className="subdued-panel stack compact" data-invite-state="pending" key={request.id}>
@@ -272,7 +282,7 @@ export default function GroupAccessPanel({
               <p className="muted">Expires {formatDateTime(request.expires_at)}</p>
               {isOwner ? (
                 <div className="row wrap-gap">
-                  <button type="button" disabled={saving} onClick={() => onDecision(request.id, 'approve')}>Approve</button>
+                  <button className="primary-button" type="button" disabled={saving} onClick={() => onDecision(request.id, 'approve')}>Approve</button>
                   <button type="button" className="secondary-button" disabled={saving} onClick={() => onDecision(request.id, 'decline')}>Decline</button>
                 </div>
               ) : (
@@ -284,25 +294,19 @@ export default function GroupAccessPanel({
       )}
 
       {!readOnly && (
-        <form className="stack subdued-panel" onSubmit={handleInviteSubmit}>
+        <form className="stack invite-form" onSubmit={handleInviteSubmit}>
           <div>
-            <p className="eyebrow">Create invite</p>
-            <p className="muted">Each link works once. Add an email to restrict who can join.
-              {isOwner ? ' Your invite lets someone join immediately.' : ' An owner must approve each request.'}</p>
+            <h3>Create invite</h3>
+            <p className="muted">Each link works once. {isOwner ? 'The recipient can join immediately.' : 'An owner must approve each request.'}</p>
           </div>
-          <div className="split-grid two">
-            <label>
-              <span>Invite email (optional)</span>
-              <input
-                type="email"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="friend@example.com"
-              />
-            </label>
-          </div>
+          <label>
+            <span>Invite email (optional)</span>
+            <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder="friend@example.com" aria-describedby="invite-note" />
+          </label>
+          <p id="invite-note" className="muted">Add an email to restrict who can join.</p>
           <button type="submit" disabled={busyInvite || saving}>
-            {busyInvite ? 'Creating...' : 'Create invite link'}
+            <Icon name="link" />{busyInvite ? 'Creating...' : 'Create invite link'}
           </button>
         </form>
       )}

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Icon from './Icon';
 
 /**
  * Shows the trip's member list as chips and a form to add a new (guest)
@@ -36,10 +37,7 @@ export default function MembersPanel({ members, onAddMember, canManageMembers })
 
   return (
     <section className="card stack members-panel">
-      <div>
-        <p className="eyebrow">Members</p>
-        <h2>Trip group</h2>
-      </div>
+      <h2 className="panel-title"><Icon name="people" />Trip members</h2>
       <div className="chip-row">
         {members.map((member) => (
           <span className="chip" key={member.id}>{member.name}</span>

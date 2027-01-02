@@ -40,9 +40,6 @@ Before(function () {
       const url = new URL(route.request().url());
       // Email scenarios also exercise the fallback when Google is blocked.
       if (url.href === googleScript) return route.abort();
-      if (url.origin === 'https://api.fontshare.com' && route.request().resourceType() === 'stylesheet') {
-        return route.fulfill({ contentType: 'text/css', body: '' });
-      }
       if ([app, api].includes(url.origin) || ['blob:', 'data:'].includes(url.protocol)) return route.continue();
       this.errors.push('Blocked unexpected request to ' + url.origin);
       return route.abort();
