@@ -59,7 +59,7 @@ When('the owner creates a trip from the home page', async function () {
 When('the owner creates a member invitation for Priya', async function () {
   const page = this.actors.Owner.page;
   await page.getByLabel('Invite email (optional)').fill(this.address('Priya'));
-  await button(page, 'Create invite token').click();
+  await button(page, 'Create invite link').click();
   const link = page.locator('input[readonly]');
   await expect(link).toBeVisible();
   await expect(page.locator('.feedback')).toHaveText('Invitation created. Copy the link from Active invites.');
@@ -88,7 +88,7 @@ Then('Priya joins once as a member and sees no account emails', async function (
   await expect(roster(page).locator('article')).toHaveCount(2);
   await expect(roster(page)).not.toContainText('@');
   await expect(roster(page)).toContainText(/Member [a-f0-9]{6}/);
-  await expect(button(page, 'Create invite token')).toHaveCount(0);
+  await expect(button(page, 'Create invite link')).toBeEnabled();
   await page.getByLabel('Display name').fill('Priya');
   await button(page.locator('.account-compact'), 'Save').click();
   await expect(roster(page)).toContainText('Priya');
@@ -135,7 +135,7 @@ Then('Priya sees only the shared trip through REST', async function () {
 });
 
 Then("a second invite cannot change Priya's existing role", async function () {
-  const invite = await this.invite('Owner', 'Priya', 'admin');
+  const invite = await this.invite('Owner', 'Priya', 'member');
   const response = await rest(this.actors.Priya, 'rpc/accept_trip_invitation', { p_token: invite.token });
   expect(response.status).toBe(400);
   expect(response.data.message).toMatch(/already a member/);

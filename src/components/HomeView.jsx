@@ -18,7 +18,7 @@ import { useMemo, useState } from 'react';
 
 /**
  * @param {Object} props
- * @param {Array<Object>} props.trips - Trip summaries; each may have `accessRole` (`'owner'`/`'admin'`/`'member'`) and `archived_at`.
+ * @param {Array<Object>} props.trips - Summaries with accessRole, pendingCount and archived_at.
  * @param {(name: string) => Promise<boolean>} props.onAddTrip - Resolves `false` when creation failed, so the typed name is kept.
  * @param {(tripId: string) => void} props.onOpenTrip
  * @param {((tripId: string) => void)|null} [props.onRestoreTrip] - `null` in local mode (no archiving there); shown per-trip only when truthy **and** the trip is archived **and** the caller's `accessRole` is `'owner'`.
@@ -51,6 +51,9 @@ export default function HomeView({ trips, onAddTrip, onOpenTrip, onRestoreTrip, 
           {archived && <small>Archived</small>}
           <small>{trip.memberCount} members - {trip.expenseCount} expenses</small>
           {trip.accessRole && <small>Your role: {trip.accessRole}</small>}
+          {canManage && trip.pendingCount > 0 && (
+            <small>{trip.pendingCount} pending join {trip.pendingCount === 1 ? 'request' : 'requests'}</small>
+          )}
         </span>
         <span className="trip-total">
           <small>Total spent</small>

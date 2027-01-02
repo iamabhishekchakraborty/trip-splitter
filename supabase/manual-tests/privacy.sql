@@ -44,7 +44,7 @@ begin
   update trips set archived_at = null where id = target;
   -- A verified operator can recover the group without rewriting its ledger.
   insert into trip_memberships(trip_id,user_id,role) values
-    (target,people[1],'owner'),(target,people[2],'admin'),(target,people[3],'member');
+    (target,people[1],'owner'),(target,people[2],'owner'),(target,people[3],'member');
   insert into user_profiles(user_id,email,display_name)
     select id,id || '@example.test','Private profile' from unnest(people) id;
   insert into members(trip_id,user_id,name)

@@ -6,7 +6,7 @@ declare
   trip_id uuid := gen_random_uuid();
   owner_id uuid := gen_random_uuid();
   writer uuid := gen_random_uuid();
-  admin_id uuid := gen_random_uuid();
+  co_owner_id uuid := gen_random_uuid();
   guests uuid[];
   legacy uuid;
   expense uuid;
@@ -20,14 +20,14 @@ declare
 begin
   insert into trips(id,name) values(trip_id,'Ledger regression ' || trip_id);
   insert into trip_memberships(trip_id,user_id,role) values
-    (trip_id,owner_id,'owner'), (trip_id,writer,'member'), (trip_id,admin_id,'admin');
+    (trip_id,owner_id,'owner'), (trip_id,writer,'member'), (trip_id,co_owner_id,'owner');
   with inserted as (
     insert into members(trip_id,name) select trip_id,'Guest ' || n from generate_series(1,5) n returning id
   ) select array_agg(id) into guests from inserted;
 
   -- Each case gets a separate expense so successful deletes cannot mask later failures.
   for actor in select * from (values
-    (owner_id, 'owner'), (admin_id, 'admin'), (writer, 'creator'),
+    (owner_id, 'owner'), (co_owner_id, 'owner'), (writer, 'creator'),
     (gen_random_uuid(), 'member'), (gen_random_uuid(), 'outsider')
   ) as cases(user_id, kind) loop
     if actor.kind = 'member' then
@@ -38,7 +38,7 @@ begin
         values(trip_id,guests[1],'Permission case',5,'manual',case when historical then null else writer end)
         returning id into target_id;
       insert into expense_splits(expense_id,member_id,share_amount) values(target_id,guests[1],5);
-      allowed := actor.kind in ('owner','admin') or (actor.kind = 'creator' and not historical);
+      allowed := actor.kind = 'owner' or (actor.kind = 'creator' and not historical);
       set local role authenticated;
       perform set_config('request.jwt.claim.sub',actor.user_id::text,true);
       begin
@@ -47,14 +47,14 @@ begin
         if not allowed then raise exception 'Unexpected edit by %',actor.kind; end if;
       exception when raise_exception then
         if allowed or sqlerrm <> (case when actor.kind='outsider' then 'You are not part of this trip'
-          else 'Only creator or admin can edit this expense' end) then raise; end if;
+          else 'Only creator or owner can edit this expense' end) then raise; end if;
       end;
       begin
         perform delete_expense_with_permission(target_id);
         if not allowed then raise exception 'Unexpected deletion by %',actor.kind; end if;
       exception when raise_exception then
         if allowed or sqlerrm <> (case when actor.kind='outsider' then 'You are not part of this trip'
-          else 'Only creator or admin can delete this expense' end) then raise; end if;
+          else 'Only creator or owner can delete this expense' end) then raise; end if;
       end;
       reset role;
       if exists(select 1 from expenses where id=target_id) = allowed then
@@ -106,13 +106,13 @@ begin
       jsonb_build_array(jsonb_build_object('member_id',guests[1],'share_amount',5)),legacy);
     raise exception 'Expected legacy edit guard';
   exception when raise_exception then
-    if sqlerrm <> 'Only creator or admin can edit this expense' then raise; end if;
+    if sqlerrm <> 'Only creator or owner can edit this expense' then raise; end if;
   end;
   begin
     perform delete_expense_with_permission(legacy);
     raise exception 'Expected legacy creator guard';
   exception when raise_exception then
-    if sqlerrm <> 'Only creator or admin can delete this expense' then raise; end if;
+    if sqlerrm <> 'Only creator or owner can delete this expense' then raise; end if;
   end;
   perform set_config('request.jwt.claim.sub',gen_random_uuid()::text,true);
   begin
@@ -121,7 +121,7 @@ begin
   exception when raise_exception then
     if sqlerrm <> 'You are not part of this trip' then raise; end if;
   end;
-  perform set_config('request.jwt.claim.sub',admin_id::text,true);
+  perform set_config('request.jwt.claim.sub',co_owner_id::text,true);
   perform save_expense_with_splits(trip_id,'Historical expense',5,guests[1],'equal',current_date,
     (select jsonb_agg(jsonb_build_object('member_id',g,'share_amount',1)) from unnest(guests) g),legacy);
   perform delete_expense_with_permission(legacy);

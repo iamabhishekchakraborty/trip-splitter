@@ -19,7 +19,7 @@ import { useState } from 'react';
  * @param {Object} props
  * @param {Array<{id: string, name: string}>} props.members
  * @param {(name: string) => Promise<boolean>} props.onAddMember - Called with the trimmed name on submit. Resolves `false` on failure, which keeps the typed name.
- * @param {boolean} props.canManageMembers - Shows the guest form for active trip admins and owners, and in local mode.
+ * @param {boolean} props.canManageMembers - Shows the guest form for active trip owners and in local mode.
  */
 export default function MembersPanel({ members, onAddMember, canManageMembers }) {
   const [name, setName] = useState('');

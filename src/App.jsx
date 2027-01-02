@@ -1,4 +1,4 @@
-import { formatAmount, localDateStamp } from './lib/format';
+import { formatDateTime, formatAmount, localDateStamp } from './lib/format';
 /**
  * Application root - and the app's single "controller".
  *
@@ -201,6 +201,8 @@ export default function App() {
   const [expenses, setExpenses] = useState([]);
   const [groupMemberships, setGroupMemberships] = useState([]);
   const [groupInvites, setGroupInvites] = useState([]);
+  const [joinRequests, setJoinRequests] = useState([]);
+  const [myRequests, setMyRequests] = useState([]);
   const [groupPastInvites, setGroupPastInvites] = useState([]);
   const [membershipByTrip, setMembershipByTrip] = useState({});
   /*
@@ -233,7 +235,7 @@ export default function App() {
    * currentRole is the signed-in user's role in the open trip, or ''
    * when no trip is open. In local mode there are no accounts or roles, so every
    * capability flag is true.
-   * - isAdmin: owner or admin. isOwner: owner only.
+   * - isOwner: trip management and expense moderation.
    * - canAddExpenses: any member, whatever their role.
    * - canCreateTrips: any signed-in user.
    * In Supabase mode these flags only decide what the UI offers; the
@@ -251,7 +253,6 @@ export default function App() {
   }, [selectedTripId, info, pdfExporting]);
 
   const currentRole = membershipByTrip[selectedTripId] || '';
-  const isAdmin = isLocalMode || currentRole === 'owner' || currentRole === 'admin';
   const isOwner = isLocalMode || currentRole === 'owner';
   const archived = Boolean(selectedTrip?.archived_at);
   const canAddExpenses = !archived && (isLocalMode || Boolean(currentRole));
@@ -272,6 +273,8 @@ export default function App() {
     setGroupMemberships([]);
     setGroupInvites([]);
     setGroupPastInvites([]);
+    setJoinRequests([]);
+    setMyRequests([]);
   }
 
   async function loadHomeData(notice = '', profileReady) {
@@ -286,7 +289,12 @@ export default function App() {
         rows = loadLocalHomeData().trips.map(trip => ({ ...trip, accessRole: 'owner' }));
       } else if (session?.user) {
         // Fetch in parallel, but let the profile settle before automatic invitation acceptance.
-        const [result] = await Promise.all([supabase.rpc('trip_home_summaries').throwOnError(), profileReady]);
+        const [result, requests] = await Promise.all([
+          supabase.rpc('trip_home_summaries').throwOnError(),
+          supabase.rpc('my_join_requests'),
+          profileReady
+        ]);
+        if (sequence === loadSequence.current) setMyRequests(requests.data || []);
         rows = result.data;
       }
       if (sequence !== loadSequence.current) return;
@@ -393,6 +401,28 @@ export default function App() {
     setCurrentProfile({ ...profile, display_name: profile.display_name || defaultName });
   }
 
+  async function fetchInvitations(tripId) {
+    const [active, past, pending] = await Promise.all([
+      supabase.from('trip_invitations').select('id,token,role,invited_email,expires_at,requires_approval')
+        .is('accepted_at', null).is('revoked_at', null)
+        .eq('trip_id', tripId).order('created_at', { ascending: false }).throwOnError(),
+      supabase.rpc('trip_invitation_history', { p_trip_id: tripId }).throwOnError(),
+      supabase.rpc('pending_trip_requests', { p_trip_id: tripId }).throwOnError()
+    ]);
+    return { activeInvites: active.data, pastInvites: past.data, requests: pending.data };
+  }
+
+  // Refresh the panel in place so an unfinished expense stays on screen.
+  async function refreshRequests(notice = '') {
+    const sequence = loadSequence.current;
+    const { activeInvites, pastInvites, requests } = await fetchInvitations(selectedTripId);
+    if (sequence !== loadSequence.current || activeUser.current !== session.user.id) return;
+    setInfo(notice);
+    setGroupInvites(activeInvites);
+    setGroupPastInvites(pastInvites);
+    setJoinRequests(requests);
+  }
+
   async function loadTripData(tripId, notice = '') {
     const sequence = ++loadSequence.current;
     setLoading(true);
@@ -401,6 +431,7 @@ export default function App() {
     try {
       let ledger;
       let activeInvites = [];
+      let requests = [];
       let pastInvites = [];
       if (isLocalMode) {
         ledger = loadLocalTripData(tripId);
@@ -418,15 +449,8 @@ export default function App() {
           await supabase.rpc('ensure_trip_member_record', { p_trip_id: tripId }).throwOnError();
           ledger = await fetchLedger();
         }
-        if (!ledger.trip.archived_at && (role === 'owner' || role === 'admin')) {
-          const [active, past] = await Promise.all([
-            supabase.from('trip_invitations').select('id,token,role,invited_email,expires_at')
-              .is('accepted_at', null).is('revoked_at', null)
-              .eq('trip_id', tripId).order('created_at', { ascending: false }).throwOnError(),
-            supabase.rpc('trip_invitation_history', { p_trip_id: tripId }).throwOnError()
-          ]);
-          activeInvites = active.data;
-          pastInvites = past.data;
+        if (!ledger.trip.archived_at) {
+          ({ activeInvites, pastInvites, requests } = await fetchInvitations(tripId));
         }
       }
       if (!ledger?.trip) throw new Error('Trip unavailable.');
@@ -443,6 +467,7 @@ export default function App() {
       setGroupMemberships(memberships);
       setGroupInvites(activeInvites);
       setGroupPastInvites(pastInvites);
+      setJoinRequests(requests);
     } catch (err) {
       if (sequence === loadSequence.current) {
         clearTripState();
@@ -773,25 +798,10 @@ export default function App() {
   }
 
   /**
-   * Redeems an invitation token through the `accept_trip_invitation`
-   * RPC. Does nothing in local mode and needs a sign-in.
-   *
-   * On success it refreshes the home list and opens the trip the
-   * invitation was for. Two outcomes are treated as soft results rather
-   * than failures, each shown as an info message and followed by a home
-   * list refresh: an "already used" invitation, and "already a member"
-   * (the database refuses so an existing member's role can never be
-   * changed by accepting a link, and the invitation stays unused). Any
-   * other error becomes an error banner. Who may accept - expiry, reuse,
-   * revocation and the email restriction - is decided by the database
-   * function, not here.
-   *
-   * On success the "Invitation accepted." message is set after the trip
-   * has opened (opening a trip clears the banners).
-   *
-   * Resolves `true` when the token is finished with (accepted, or one of
-   * the soft outcomes above) and `false` on a real error, so
-   * `InviteAcceptPanel` keeps the token for another try.
+   * Owner links return a trip ID. Member links reserve a request until
+   * approved. Consume finished links before reloading the home view and
+   * retain recoverable errors (such as signing in with the wrong account).
+   * Coalesce duplicate submissions from the same account.
    *
    * @param {string} token
    * @returns {Promise<boolean>}
@@ -830,6 +840,11 @@ export default function App() {
 
     if (inviteError) {
       const msg = inviteError.message || '';
+      if (/^Invitation (revoked|declined|expired)$/.test(msg) || msg.includes('already have a pending request')) {
+        finishInvitation(token);
+        await loadHomeData(msg.includes('pending') ? msg + '.' : msg + '. Ask for a new invitation.');
+        return true;
+      }
       // The database refuses when the user is already in the group (and leaves the invitation
       // unused), so accepting a link can never change an existing member's role.
       if (msg.includes('already a member')) {
@@ -838,7 +853,7 @@ export default function App() {
       }
       // Already used, either by this user earlier or by someone else.
       if (msg.includes('already used') || msg.includes('already accepted')) {
-        await loadHomeData('This invitation has already been used. If you already joined, open the group from your list; otherwise ask the admin for a new invite.');
+        await loadHomeData('This invitation has already been used. If you already joined, open the group from your list; otherwise ask an owner for a new invite.');
         return true;
       }
       setError(msg.includes('different email')
@@ -850,13 +865,13 @@ export default function App() {
     await loadHomeData();
     if (activeUser.current !== session.user.id) return false;
     if (tripId) await loadTripData(tripId, 'Invitation accepted.');
-    else setInfo('Invitation accepted.');
+    else setInfo('Request sent. Refresh your groups to check for approval.');
     return true;
   }
 
   /**
    * Adds a guest member name (someone without an account) to the open
-   * trip. Needs a trip to be open and admin/owner rights. The admin-only
+   * trip. Needs a trip to be open and owner rights. The owner-only
    * rule is enforced here and in the UI; the database itself only
    * requires the caller to be a member for this insert.
    *
@@ -877,8 +892,8 @@ export default function App() {
       return false;
     }
 
-    if (!isAdmin) {
-      setError('Only owner/admin can add members.');
+    if (!isOwner) {
+      setError('Only owners can add guests.');
       return false;
     }
 
@@ -1074,7 +1089,7 @@ export default function App() {
    * the trip. Unlike `handleAddExpense` it reports the outcome: `true`
    * when saved, `false` when a check or the save failed (an error banner
    * is set), so `ExpensesList` can keep the edit form open on failure.
-   * Who may edit (the creator, or an admin/owner) is enforced by the
+   * Who may edit (the creator, or an owner) is enforced by the
    * database.
    *
    * @param {string} expenseId
@@ -1107,7 +1122,7 @@ export default function App() {
    * Deletes an expense after a browser confirmation dialog ("cannot be
    * undone"). Local mode deletes from browser storage; otherwise it
    * calls the `delete_expense_with_permission` RPC, which allows only
-   * the creator or an admin/owner. The trip is reloaded on success; a
+   * the creator or an owner. The trip is reloaded on success; a
    * failure shows an error banner.
    *
    * @param {string} expenseId
@@ -1215,48 +1230,46 @@ export default function App() {
     }
   }
 
-  /**
-   * Creates an invitation for the open trip through the
-   * `create_trip_invitation` RPC, then reloads the trip so the new
-   * invite appears in the active list. Does nothing in local mode and
-   * needs admin/owner rights (checked here for a friendly message; the
-   * RPC enforces it too). The invitation expires after 7 days, the RPC's
-   * default.
-   *
-   * The link appears only in Active invites. Resolves `true` if the invitation was
-   * created and `false` if not (an error banner is set), so the invite
-   * form can keep what was typed.
-   *
-   * @param {{invited_email: string|null, role: string}} details - `invited_email` restricts who can accept it (`null` allows any signed-in user); `role` is `'member'` or `'admin'`.
-   * @returns {Promise<boolean>}
-   */
-  async function handleCreateInvite({ invited_email, role }) {
-    if (!selectedTripId || isLocalMode) return false;
-    if (!isAdmin) {
-      setError('Only owner/admin can create invites.');
-      return false;
-    }
+  async function handleLeave() {
+    const { error } = await supabase.rpc('leave_trip', { p_trip_id: selectedTripId });
+    if (activeUser.current !== session.user.id) return;
+    if (error) return setError(error.message);
+    await loadHomeData('You left the group. You’ll need a new invitation to return.');
+  }
 
+  async function handleInvitationDecision(id, action) {
+    const { error } = await supabase.rpc('decide_trip_invitation', {
+      p_trip_id: selectedTripId, p_invitation_id: id, p_action: action
+    });
+    if (activeUser.current !== session.user.id) return;
+    const notices = { approve: 'Request approved.', decline: 'Request declined.', revoke: 'Invitation revoked.' };
+    if (action === 'approve' && !error) await loadTripData(selectedTripId, notices.approve);
+    else await refreshRequests(error ? '' : notices[action]);
+    if (error && activeUser.current === session.user.id) setError(error.message);
+  }
+
+  async function handleCreateInvite({ invited_email }) {
+    if (!selectedTripId || isLocalMode) return false;
     setError('');
     const { error: inviteError } = await supabase.rpc('create_trip_invitation', {
       p_trip_id: selectedTripId,
-      p_invited_email: invited_email,
-      p_role: role
+      p_invited_email: invited_email
     });
 
+    if (activeUser.current !== session.user.id) return false;
     if (inviteError) {
       setError(getFriendlyErrorMessage(inviteError));
       return false;
     }
 
-    await loadTripData(selectedTripId, 'Invitation created. Copy the link from Active invites.');
+    await refreshRequests('Invitation created. Copy the link from Active invites.');
     return true;
   }
 
   /**
    * Removes a user's access to the open trip through the
    * `remove_trip_member` RPC; the database refuses to remove the last
-   * owner. Does nothing in local mode and needs admin/owner rights. It
+   * owner. Does nothing in local mode and needs owner rights. It
    * asks for no confirmation itself - `GroupAccessPanel` does. The
    * user's `members` row (the name in past expenses) is kept. Afterwards
    * it refreshes the home list and then reopens the same trip.
@@ -1266,8 +1279,8 @@ export default function App() {
    */
   async function handleRemoveTripMember(userId) {
     if (!selectedTripId || isLocalMode) return;
-    if (!isAdmin) {
-      setError('Only owner/admin can remove users.');
+    if (!isOwner) {
+      setError('Only owners can remove users.');
       return;
     }
     const activeTripId = selectedTripId;
@@ -1295,13 +1308,13 @@ export default function App() {
    * Confirmations are `GroupAccessPanel`'s job.
    *
    * @param {string} userId - The auth user id.
-   * @param {string} role - `'member'`, `'admin'` or `'owner'`.
+   * @param {string} role - `'member'` or `'owner'`.
    * @returns {Promise<void>}
    */
   async function handleUpdateRole(userId, role) {
     if (!selectedTripId || isLocalMode) return;
     if (!isOwner) {
-      setError('Only owner can change roles.');
+      setError('Only owners can change roles.');
       return;
     }
 
@@ -1402,21 +1415,26 @@ export default function App() {
                 </div>
               )}
               <div className="main-grid">
-                <MembersPanel members={activeMembers} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isAdmin && !archived} />
+                <MembersPanel members={activeMembers} onAddMember={name => runWrite(() => handleAddMember(name))} canManageMembers={isOwner && !archived} />
                 {!archived && <ExpenseForm members={activeMembers} onAddExpense={payload => runWrite(() => handleAddExpense(payload))} saving={saving} canAddExpenses={canAddExpenses} />}
                 {!isLocalMode && currentRole ? (
                   <GroupAccessPanel
                     session={session}
                     isOwner={isOwner}
-                    isAdmin={isAdmin}
+                    creatorId={selectedTrip.creator_departed ? null : selectedTrip.created_by}
+                    requests={joinRequests}
+                    saving={saving}
+                    onLeave={() => runWrite(handleLeave)}
+                    onDecision={(id, action) => runWrite(() => handleInvitationDecision(id, action))}
+                    onRefresh={() => runWrite(refreshRequests)}
                     readOnly={archived}
                     tripName={selectedTrip?.name || 'Trip group'}
                     memberships={groupMemberships}
                     invites={groupInvites}
                     pastInvites={groupPastInvites}
-                    onCreateInvite={handleCreateInvite}
-                    onRemoveMember={handleRemoveTripMember}
-                    onUpdateRole={handleUpdateRole}
+                    onCreateInvite={payload => runWrite(() => handleCreateInvite(payload))}
+                    onRemoveMember={id => runWrite(() => handleRemoveTripMember(id))}
+                    onUpdateRole={(id, role) => runWrite(() => handleUpdateRole(id, role))}
                   />
                 ) : null}
               </div>
@@ -1430,7 +1448,7 @@ export default function App() {
                 expenses={expenses}
                 members={members}
                 memberMap={memberMap}
-                canManageExpense={expense => canAddExpenses && (isAdmin || expense.created_by === session?.user?.id)}
+                canManageExpense={expense => canAddExpenses && (isOwner || expense.created_by === session?.user?.id)}
                 saving={saving}
                 onEditExpense={(id, payload) => runWrite(() => handleEditExpense(id, payload))}
                 onDeleteExpense={id => runWrite(() => handleDeleteExpense(id))}
@@ -1439,7 +1457,18 @@ export default function App() {
           ) : (
             <>
               {!isLocalMode ? (
-                <InviteAcceptPanel disabled={!session?.user} inviteAwaitingEmail={inviteAwaitingEmail} onAcceptInvite={handleAcceptInvite} />
+                <>
+                  {myRequests.length > 0 && (
+                    <section className="card stack compact">
+                      <h2>Join requests</h2>
+                      {myRequests.map((r, index) => (
+                        <p key={index}><strong>{r.status}</strong> · Requested {formatDateTime(r.requested_at)}</p>
+                      ))}
+                      <button className="secondary-button" onClick={() => loadHomeData()}>Refresh groups</button>
+                    </section>
+                  )}
+                  <InviteAcceptPanel disabled={!session?.user} inviteAwaitingEmail={inviteAwaitingEmail} onAcceptInvite={handleAcceptInvite} />
+                </>
               ) : null}
               <HomeView
                 trips={trips}

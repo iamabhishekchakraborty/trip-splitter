@@ -144,11 +144,11 @@ begin
   returning id into revoked_trip;
 
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by)
-  values (success_trip, success_token, success_user::text || '@example.test', 'admin', inviter);
+  values (success_trip, success_token, success_user::text || '@example.test', 'member', inviter);
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by)
   values (wrong_email_trip, wrong_email_token, 'someone-else@example.test', 'member', success_user);
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by)
-  values (existing_member_trip, existing_member_token, existing_member_user::text || '@example.test', 'admin', inviter);
+  values (existing_member_trip, existing_member_token, existing_member_user::text || '@example.test', 'member', inviter);
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by, expires_at)
   values (expired_trip, expired_token, expired_user::text || '@example.test', 'member', success_user, now() - interval '1 minute');
   insert into public.trip_invitations (trip_id, token, invited_email, role, created_by, revoked_at)
@@ -185,7 +185,7 @@ begin
     from public.trip_memberships
     where trip_id = success_trip
       and user_id = success_user
-      and role = 'admin'
+      and role = 'member'
   ) or not exists (
     select 1
     from public.members
@@ -253,15 +253,6 @@ $$;
 do $$
 begin
   perform pg_temp.run_accept_invitation_tests('schema');
-end;
-$$;
-
-\echo 'Testing accept_trip_invitation from live_db_patch_invitations.sql'
-\ir ../live_db_patch_invitations.sql
-
-do $$
-begin
-  perform pg_temp.run_accept_invitation_tests('patch');
 end;
 $$;
 

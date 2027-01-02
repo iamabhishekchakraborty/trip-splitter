@@ -40,7 +40,7 @@ import { buildEqualSplits } from '../lib/balances';
  * @param {Array<Object>} props.expenses - Newest-first (by the sort order `App.jsx`/`lib/localStore.js` already applied). Each needs `splits` already attached.
  * @param {Array<{id: string, name: string}>} props.members - All trip members, for the "Paid by" / participant selectors in the edit form (distinct from `memberMap`, which is for display).
  * @param {Object<string, string>} props.memberMap - `member_id -> name` lookup, used to render "Paid by X" and each split chip without re-scanning `members`.
- * @param {Function} props.canManageExpense - Checks creator or administrator access for this expense.
+ * @param {Function} props.canManageExpense - Checks expense creator or trip owner access.
  * @param {(expenseId: string, payload: Object) => Promise<boolean>} props.onEditExpense - Resolves `true` on success (closes the edit form) or `false` on failure (leaves it open so the user can retry).
  * @param {(expenseId: string) => void} props.onDeleteExpense - Called when Delete is clicked. This component asks for no confirmation itself; `App.jsx`'s `handleDeleteExpense` shows the confirmation dialog before anything is deleted.
  */

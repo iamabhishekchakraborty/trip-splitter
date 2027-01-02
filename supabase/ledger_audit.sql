@@ -1,5 +1,5 @@
 -- Read-only. Run before upgrading an existing database and retain the results.
--- Null creators require admin management. Other findings need review against records.
+-- Null creators require owner management. Other findings need review against records.
 select e.trip_id, e.id as expense_id, e.created_by is null as missing_creator,
        e.amount, count(s.id) as split_count, coalesce(sum(s.share_amount), 0) as split_total,
        payer.trip_id is distinct from e.trip_id as invalid_payer,

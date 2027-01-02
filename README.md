@@ -46,16 +46,20 @@ The React app uses Vite and Supabase Auth, PostgreSQL and row-level security. Th
 
 Signing in gives access to trips you own or have joined. Guests appear in the ledger without gaining access to the app. Group rosters show display names. Anyone with an unrestricted active invitation link can use it once, so share it privately.
 
-| Action in an active trip | Member | Admin | Owner |
-| --- | :---: | :---: | :---: |
-| View the ledger and download reports | Yes | Yes | Yes |
-| Record expenses and settlements | Yes | Yes | Yes |
-| Edit or delete entries you created | Yes | Yes | Yes |
-| Manage other people's entries | No | Yes | Yes |
-| Add guests, invite members and remove ordinary members | No | Yes | Yes |
-| Invite admins, change roles and archive or restore trips | No | No | Yes |
+| Action in an active trip | Member | Owner |
+| --- | :---: | :---: |
+| View the ledger and download reports | Yes | Yes |
+| Record expenses and settlements | Yes | Yes |
+| Edit or delete entries you created | Yes | Yes |
+| Invite someone as a Member | Requires owner approval after sign-in | Direct |
+| Revoke an invitation | Own only | Any |
+| Review and decide join requests | No | Yes |
+| Manage other people's entries and add guests | No | Yes |
+| Change roles, remove users and archive or restore trips | No | Yes |
 
-The last owner is protected. Removing access excludes a person from new expense choices and retains their financial history. Rejoining reconnects the same participant. Saving a display name updates active trips.
+The original creator remains an Owner until they leave voluntarily. Another Owner must remain. Leaving or losing access preserves financial history. Rejoining with an invitation reconnects the same participant as a Member. Creator protection ends permanently on departure.
+
+Share invitation links privately. An optional email restricts who can use a link. Member invitations reserve a single request when the recipient signs in and uses the link. The requester can check progress on the home screen. Owners review requests in Group access. Trip data stays private until approval.
 
 ## Tests
 

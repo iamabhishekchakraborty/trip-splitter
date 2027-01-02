@@ -49,7 +49,7 @@ create table if not exists trip_memberships (
   id uuid primary key default gen_random_uuid(),
   trip_id uuid not null references trips(id) on delete cascade,
   user_id uuid not null,
-  role text not null default 'member' check (role in ('owner', 'admin', 'member')),
+  role text not null default 'member' check (role in ('owner', 'member')),
   invited_by uuid,
   created_at timestamptz not null default now(),
   unique (trip_id, user_id)
@@ -68,7 +68,7 @@ create table if not exists trip_invitations (
   trip_id uuid not null references trips(id) on delete cascade,
   token text not null unique,
   invited_email text,
-  role text not null default 'member' check (role in ('admin', 'member')),
+  role text not null default 'member' check (role = 'member'),
   created_by uuid not null,
   created_at timestamptz not null default now(),
   expires_at timestamptz not null default (now() + interval '7 days'),
@@ -82,6 +82,34 @@ create table if not exists trip_invitations (
 -- ============================================================
 
 alter table trips add column if not exists created_by uuid;
+-- The original creator is protected only for the duration of their first membership.
+-- Never guess a creator for an older group, or reinstate protection after a rejoin.
+alter table trips add column if not exists creator_departed boolean not null default false;
+update trips t set creator_departed = true
+where not creator_departed and created_by is not null and not exists (
+  select from trip_memberships m where m.trip_id = t.id and m.user_id = t.created_by and m.role = 'owner'
+);
+
+-- Retain membership IDs and financial history. Retire outstanding elevated links.
+alter table trip_memberships drop constraint if exists trip_memberships_role_check;
+update trip_memberships set role = 'member' where role = 'admin';
+alter table trip_memberships add constraint trip_memberships_role_check check (role in ('owner','member'));
+
+alter table trip_invitations add column if not exists requires_approval boolean not null default false;
+alter table trip_invitations add column if not exists requested_by uuid;
+alter table trip_invitations add column if not exists requested_at timestamptz;
+alter table trip_invitations add column if not exists declined_at timestamptz;
+update trip_invitations i set revoked_at = now()
+where accepted_at is null and revoked_at is null and declined_at is null
+  and expires_at > now() and (role = 'admin' or not exists (
+    select from trip_memberships m where m.trip_id = i.trip_id and m.user_id = i.created_by
+      and (m.role = 'owner' or i.requires_approval)
+  ));
+-- Historical invitations keep the role originally offered.
+alter table trip_invitations drop constraint if exists trip_invitations_role_check;
+alter table trip_invitations add constraint trip_invitations_role_check check (role = 'member') not valid;
+create index if not exists idx_my_requests on trip_invitations(requested_by, requested_at desc) where requested_by is not null;
+
 alter table trips add column if not exists ledger_version bigint not null default 0;
 alter table expenses add column if not exists request_id uuid;
 create unique index if not exists idx_expense_request on expenses(trip_id, created_by, request_id) where request_id is not null;
@@ -199,21 +227,6 @@ as $$
   select exists (
     select 1 from trip_memberships tm
     where tm.trip_id = target_trip_id and tm.user_id = auth.uid()
-  );
-$$;
-
-create or replace function is_trip_admin(target_trip_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from trip_memberships tm
-    where tm.trip_id = target_trip_id
-      and tm.user_id = auth.uid()
-      and tm.role in ('owner', 'admin')
   );
 $$;
 
@@ -488,34 +501,19 @@ as $$
 declare
   current_user_id uuid;
   invite_row trip_invitations;
-  normalized_role text;
+  approval boolean;
 begin
   current_user_id := auth.uid();
-
-  if current_user_id is null then
-    raise exception 'Authentication required';
-  end if;
-
   perform lock_active_trip(p_trip_id);
-  if not is_trip_admin(p_trip_id) then
-    raise exception 'Only owner/admin can create invites';
-  end if;
-
-  normalized_role := case
-    when lower(coalesce(p_role, 'member')) = 'admin' then 'admin'
-    else 'member'
-  end;
-
-  if normalized_role = 'admin' and not is_trip_owner(p_trip_id) then
-    raise exception 'Only owners can invite admins';
-  end if;
-
-  insert into trip_invitations (trip_id, token, invited_email, role, created_by, expires_at)
+  if p_role is distinct from 'member' then raise exception 'Invitations are for members only'; end if;
+  approval := not is_trip_owner(p_trip_id);
+  insert into trip_invitations (trip_id, token, invited_email, role, requires_approval, created_by, expires_at)
   values (
     p_trip_id,
     encode(gen_random_bytes(12), 'hex'),
-    case when p_invited_email is null then null else lower(trim(p_invited_email)) end,
-    normalized_role,
+    nullif(lower(trim(p_invited_email)), ''),
+    'member',
+    approval,
     current_user_id,
     now() + make_interval(hours => greatest(p_expiry_hours, 1))
   )
@@ -525,94 +523,123 @@ begin
 end;
 $$;
 
-create or replace function accept_trip_invitation(p_token text)
-returns uuid
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  current_user_id uuid;
-  current_email text;
-  invite_row trip_invitations;
+-- All callers hold the trip row lock. Resolve identity from the session or a
+-- locked request. No client may invoke this helper with an arbitrary account.
+create or replace function complete_trip_join(i trip_invitations, person uuid)
+returns void language plpgsql set search_path = public as $$
 begin
-  current_user_id := auth.uid();
+  insert into trip_memberships(trip_id, user_id, role, invited_by)
+  values (i.trip_id, person, 'member', i.created_by);
+  perform sync_participant_name(i.trip_id, person, preferred_display_name(person));
+  update trip_invitations set accepted_at = now(), accepted_by = person where id = i.id;
+  update trip_invitations set revoked_at = now()
+    where trip_id = i.trip_id and requested_by = person and accepted_at is null
+      and revoked_at is null and declined_at is null and expires_at > now();
+end;
+$$;
+revoke all on function complete_trip_join(trip_invitations, uuid) from public, anon, authenticated;
 
-  if current_user_id is null then
-    raise exception 'Authentication required';
+-- A null result means the link is reserved for an owner decision. Never
+-- reveal a trip ID to someone who has not been admitted.
+create or replace function accept_trip_invitation(p_token text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  person uuid := auth.uid();
+  target uuid;
+  i trip_invitations;
+  email_address text;
+begin
+  if person is null then raise exception 'Authentication required'; end if;
+  select trip_id into target from trip_invitations where token = trim(p_token);
+  if not found then raise exception 'Invitation not found'; end if;
+  -- Same lock order as decisions, removal, departure and archive.
+  perform 1 from trips where id = target for update;
+  if not exists (select from trip_memberships where trip_id = target and role = 'owner')
+    then raise exception 'Trip unavailable'; end if;
+  if exists (select from trips where id = target and archived_at is not null)
+    then raise exception 'Archived groups are read-only'; end if;
+  select * into i from trip_invitations where trip_id = target and token = trim(p_token) for update;
+  if not found then raise exception 'Invitation not found'; end if;
+  if i.revoked_at is not null then raise exception 'Invitation revoked'; end if;
+  if i.accepted_at is not null then raise exception 'Invitation already used'; end if;
+  if i.declined_at is not null then raise exception 'Invitation declined'; end if;
+  if i.expires_at <= clock_timestamp() then raise exception 'Invitation expired'; end if;
+  if i.invited_email is not null then
+    select lower(email) into email_address from auth.users where id = person;
+    if email_address is null then raise exception 'Invitation requires an email-authenticated account'; end if;
+    if lower(i.invited_email) <> email_address then raise exception 'Invitation is tied to a different email'; end if;
   end if;
+  if is_trip_member(target) then raise exception 'You are already a member of this group'; end if;
+  if i.role <> 'member'
+     or not exists (select from trip_memberships where trip_id = target and user_id = i.created_by
+                      and (role = 'owner' or i.requires_approval))
+  then raise exception 'Trip unavailable'; end if;
 
-  select lower(email) into current_email
-  from auth.users
-  where id = current_user_id;
-
-  select * into invite_row
-  from trip_invitations
-  where token = trim(p_token)
-  for update;
-
-  if not found then
-    raise exception 'Invitation not found';
+  if i.requires_approval then
+    if i.requested_by = person then return null; end if;
+    if i.requested_by is not null then raise exception 'Invitation already used'; end if;
+    if exists (select from trip_invitations where trip_id = target and requested_by = person
+      and accepted_at is null and revoked_at is null and declined_at is null and expires_at > now())
+    then raise exception 'You already have a pending request for this group'; end if;
+    update trip_invitations set requested_by = person, requested_at = now() where id = i.id;
+    return null;
   end if;
+  perform complete_trip_join(i, person);
+  return target;
+end;
+$$;
 
-  if invite_row.revoked_at is not null then
-    raise exception 'Invitation revoked';
+create or replace function decide_trip_invitation(p_trip_id uuid, p_invitation_id uuid, p_action text)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  i trip_invitations;
+begin
+  perform lock_active_trip(p_trip_id);
+  select * into i from trip_invitations where trip_id = p_trip_id and id = p_invitation_id for update;
+  if not found or not (is_trip_owner(p_trip_id) or (p_action = 'revoke' and i.created_by = auth.uid()))
+     or p_action is null or p_action not in ('approve','decline','revoke')
+  then raise exception 'You cannot manage this invitation'; end if;
+  if i.revoked_at is not null or i.accepted_at is not null or i.declined_at is not null
+     or i.expires_at <= clock_timestamp() then raise exception 'Invitation no longer active'; end if;
+  if p_action = 'revoke' then
+    update trip_invitations set revoked_at = now() where id = i.id;
+    return;
   end if;
-
-  if invite_row.accepted_at is not null then
-    raise exception 'Invitation already used';
+  if not i.requires_approval or i.requested_by is null or i.requested_by = auth.uid()
+    then raise exception 'No pending request'; end if;
+  if p_action = 'decline' then
+    update trip_invitations set declined_at = now() where id = i.id;
+    return;
   end if;
+  if not exists (select from trip_memberships where trip_id = p_trip_id and user_id = i.created_by)
+    or not exists (select from auth.users where id = i.requested_by
+      and (i.invited_email is null or lower(email) = lower(i.invited_email)))
+    or exists (select from trip_memberships where trip_id = p_trip_id and user_id = i.requested_by)
+  then raise exception 'Request no longer valid'; end if;
+  perform complete_trip_join(i, i.requested_by);
+end;
+$$;
 
-  if invite_row.expires_at < now() then
-    raise exception 'Invitation expired';
-  end if;
+-- Keep financial participants, even when membership ends.
+create or replace function end_trip_membership(p_trip_id uuid, person uuid)
+returns void language plpgsql set search_path = public as $$
+begin
+  update trip_invitations set revoked_at = now()
+    where trip_id = p_trip_id and created_by = person and expires_at > now()
+      and accepted_at is null and revoked_at is null and declined_at is null;
+  delete from trip_memberships where trip_id = p_trip_id and user_id = person;
+end;
+$$;
+revoke all on function end_trip_membership(uuid,uuid) from public, anon, authenticated;
 
-  if invite_row.invited_email is not null and current_email is null then
-    raise exception 'Invitation requires an email-authenticated account';
-  end if;
-
-  if invite_row.invited_email is not null
-     and lower(invite_row.invited_email) <> lower(current_email) then
-    raise exception 'Invitation is tied to a different email';
-  end if;
-
-  if not exists (select 1 from trip_memberships where trip_id = invite_row.trip_id and role = 'owner') then
-    raise exception 'Trip unavailable';
-  end if;
-
-  -- An invitee does not have a membership yet. Lock the trip before joining.
-  perform 1 from trips where id = invite_row.trip_id and archived_at is null for update;
-  if not found then
-    raise exception 'Archived groups are read-only';
-  end if;
-  if invite_row.role = 'admin' and not exists (
-    select 1 from trip_memberships where trip_id = invite_row.trip_id
-      and user_id = invite_row.created_by and role = 'owner'
-  ) then
-    raise exception 'Ask an owner for a new admin invitation';
-  end if;
-
-  -- Accepting an invitation must never change an existing member's role: roles change
-  -- only through update_trip_member_role (owner only). If the caller is already in the
-  -- group, refuse - the transaction rolls back, so the invitation stays unused.
-  if exists (
-    select 1 from trip_memberships tm
-    where tm.trip_id = invite_row.trip_id and tm.user_id = current_user_id
-  ) then
-    raise exception 'You are already a member of this group';
-  end if;
-
-  insert into trip_memberships (trip_id, user_id, role, invited_by)
-  values (invite_row.trip_id, current_user_id, invite_row.role, invite_row.created_by)
-  on conflict (trip_id, user_id) do nothing;
-
-  update trip_invitations
-  set accepted_at = now(), accepted_by = current_user_id
-  where id = invite_row.id;
-
-  perform ensure_trip_member_record(invite_row.trip_id, current_user_id);
-
-  return invite_row.trip_id;
+create or replace function leave_trip(p_trip_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform lock_active_trip(p_trip_id);
+  if not exists (select from trip_memberships where trip_id = p_trip_id and role = 'owner' and user_id <> auth.uid())
+    then raise exception 'Promote another owner before leaving this group'; end if;
+  update trips set creator_departed = true where id = p_trip_id and created_by = auth.uid();
+  perform end_trip_membership(p_trip_id, auth.uid());
 end;
 $$;
 
@@ -637,8 +664,8 @@ begin
   end if;
 
   perform lock_active_trip(p_trip_id);
-  if not is_trip_admin(p_trip_id) then
-    raise exception 'Only owner/admin can remove users';
+  if not is_trip_owner(p_trip_id) then
+    raise exception 'Only owners can remove users';
   end if;
 
   select role into target_role
@@ -652,9 +679,8 @@ begin
   if p_user_id = current_user_id then
     raise exception 'You cannot remove yourself';
   end if;
-  if target_role <> 'member' and not is_trip_owner(p_trip_id) then
-    raise exception 'Admins can only remove ordinary members';
-  end if;
+  if exists (select from trips where id = p_trip_id and created_by = p_user_id and not creator_departed)
+    then raise exception 'The original creator must leave voluntarily'; end if;
 
   if target_role = 'owner' then
     select count(*) into owner_count
@@ -666,8 +692,7 @@ begin
     end if;
   end if;
 
-  delete from trip_memberships
-  where trip_id = p_trip_id and user_id = p_user_id;
+  perform end_trip_membership(p_trip_id, p_user_id);
 end;
 $$;
 
@@ -695,14 +720,11 @@ begin
 
   perform lock_active_trip(p_trip_id);
   if not is_trip_owner(p_trip_id) then
-    raise exception 'Only owner can change roles';
+    raise exception 'Only owners can change roles';
   end if;
 
-  new_role := case
-    when lower(coalesce(p_role, 'member')) = 'owner' then 'owner'
-    when lower(coalesce(p_role, 'member')) = 'admin' then 'admin'
-    else 'member'
-  end;
+  if p_role is null or p_role not in ('member','owner') then raise exception 'Invalid trip role'; end if;
+  new_role := p_role;
 
   select role into target_role
   from trip_memberships
@@ -726,6 +748,14 @@ begin
     raise exception 'You cannot change your own role';
   end if;
 
+  if new_role = 'member' and target_role = 'owner' then
+    if exists (select from trips where id = p_trip_id and created_by = p_user_id and not creator_departed)
+      then raise exception 'The original creator must leave voluntarily'; end if;
+    -- A demoted owner's unclaimed links must not bypass approval.
+    update trip_invitations set revoked_at = now()
+    where trip_id = p_trip_id and created_by = p_user_id and not requires_approval
+      and accepted_at is null and revoked_at is null and expires_at > now();
+  end if;
   update trip_memberships
   set role = new_role
   where trip_id = p_trip_id and user_id = p_user_id;
@@ -809,8 +839,8 @@ begin
       raise exception 'Expense not found';
     end if;
 
-    if original.created_by is distinct from current_user_id and not is_trip_admin(p_trip_id) then
-      raise exception 'Only creator or admin can edit this expense';
+    if original.created_by is distinct from current_user_id and not is_trip_owner(p_trip_id) then
+      raise exception 'Only creator or owner can edit this expense';
     end if;
 
     if original.is_settlement is distinct from coalesce(p_is_settlement, false)
@@ -946,8 +976,8 @@ begin
 
   perform lock_active_trip(expense_trip_id);
 
-  if expense_creator is distinct from current_user_id and not is_trip_admin(expense_trip_id) then
-    raise exception 'Only creator or admin can delete this expense';
+  if expense_creator is distinct from current_user_id and not is_trip_owner(expense_trip_id) then
+    raise exception 'Only creator or owner can delete this expense';
   end if;
 
   delete from expenses where id = p_expense_id;
@@ -1019,11 +1049,9 @@ create policy "trip members can read members" on members
 
 create policy "trip members can add members" on members
   for insert to authenticated
-  with check (is_trip_admin(trip_id) and user_id is null);
+  with check (is_trip_owner(trip_id) and user_id is null);
 
-create policy "trip admin can delete members" on members
-  for delete to authenticated
-  using (is_trip_admin(trip_id));
+
 
 -- expenses
 create policy "trip members can read expenses" on expenses
@@ -1047,26 +1075,54 @@ create policy "trip members can read memberships" on trip_memberships
   using (is_trip_member(trip_id));
 
 -- trip_invitations
--- An invitation token grants access to the group, so only owners/admins may read them.
-create policy "trip admin can read invitations" on trip_invitations
+-- Owners see all open links. Members see only their own. A claimed
+-- link disappears immediately and the request list exposes no token.
+drop policy if exists "read available invitations" on trip_invitations;
+create policy "read available invitations" on trip_invitations
   for select to authenticated
-  using (is_trip_admin(trip_id) and revoked_at is null and accepted_at is null and expires_at > now()
-    and (role = 'member' or (is_trip_owner(trip_id) and exists (
-      select 1 from trip_memberships issuer where issuer.trip_id = trip_invitations.trip_id
-        and issuer.user_id = trip_invitations.created_by and issuer.role = 'owner'
-    )))
-    and exists (select 1 from trips t where t.id = trip_id and t.archived_at is null));
+  using (is_trip_member(trip_id) and (is_trip_owner(trip_id) or created_by = auth.uid())
+    and requested_by is null and revoked_at is null and accepted_at is null
+    and declined_at is null and expires_at > now() and role = 'member'
+    and exists (select from trips t where t.id = trip_id and t.archived_at is null));
 
--- Past invitations may contain account emails. Project only the history fields.
-create or replace function trip_invitation_history(p_trip_id uuid)
-returns table(id uuid, role text, expires_at timestamptz, accepted_at timestamptz)
+drop function if exists trip_invitation_history(uuid);
+create function trip_invitation_history(p_trip_id uuid)
+returns table(id uuid, role text, expires_at timestamptz, accepted_at timestamptz,
+              revoked_at timestamptz, declined_at timestamptz)
 language sql stable security definer set search_path = public as $$
-  select i.id, i.role, i.expires_at, i.accepted_at
+  select i.id, i.role, i.expires_at, i.accepted_at, i.revoked_at, i.declined_at
   from trip_invitations i
-  where i.trip_id = p_trip_id and is_trip_admin(p_trip_id)
-    and i.revoked_at is null and (i.accepted_at is not null or i.expires_at <= now())
-  order by i.created_at desc, i.id
+  where i.trip_id = p_trip_id and is_trip_member(p_trip_id)
+    and (is_trip_owner(p_trip_id) or i.created_by = auth.uid())
+    and (i.revoked_at is not null or i.declined_at is not null or i.accepted_at is not null or i.expires_at <= now())
+  order by coalesce(i.revoked_at, i.declined_at, i.accepted_at, i.expires_at) desc, i.id
   limit 5;
+$$;
+
+create or replace function pending_trip_requests(p_trip_id uuid)
+returns table(id uuid, requester text, inviter text, requested_at timestamptz, expires_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select i.id, preferred_display_name(i.requested_by), m.name, i.requested_at, i.expires_at
+  from trip_invitations i join trips t on t.id = i.trip_id
+  left join members m on m.trip_id = i.trip_id and m.user_id = i.created_by
+  where i.trip_id = p_trip_id and t.archived_at is null and is_trip_member(p_trip_id)
+    and (is_trip_owner(p_trip_id) or i.created_by = auth.uid())
+    and i.requested_by is not null and i.accepted_at is null and i.declined_at is null
+    and i.revoked_at is null and i.expires_at > now()
+  order by i.requested_at;
+$$;
+
+-- Requesters can check progress without access to any trip data.
+create or replace function my_join_requests()
+returns table(requested_at timestamptz, expires_at timestamptz, status text)
+language sql stable security definer set search_path = public as $$
+  select i.requested_at, i.expires_at,
+    case when i.declined_at is not null then 'Declined' when i.revoked_at is not null then 'Revoked'
+         when i.expires_at <= now() then 'Expired' else 'Waiting for owner approval' end
+  from trip_invitations i
+  where i.requested_by = auth.uid() and i.accepted_at is null and not is_trip_member(i.trip_id)
+    and i.expires_at > now() - interval '7 days'
+  order by i.requested_at desc;
 $$;
 
 -- user_profiles
@@ -1089,6 +1145,8 @@ language sql stable security invoker set search_path = public as $$
   select coalesce(jsonb_agg(to_jsonb(summary) order by created_at, id), '[]')
   from (
     select t.*, tm.role as "accessRole",
+      case when tm.role = 'owner' and t.archived_at is null
+        then (select count(*) from pending_trip_requests(t.id)) else 0 end as "pendingCount",
       (select count(*) from members m where m.trip_id = t.id and (m.user_id is null or exists (select from trip_memberships tm
         where tm.trip_id = m.trip_id and tm.user_id = m.user_id))) as "memberCount",
       totals.n as "expenseCount", totals.amount as "totalSpent"
@@ -1112,6 +1170,8 @@ language sql stable security invoker set search_path = public as $$
       from expenses e where e.trip_id = t.id)) from trips t where t.id = p_trip_id;
 $$;
 
+drop function if exists is_trip_admin(uuid);
+
 -- Explicit API grants work on projects with either legacy or restricted default privileges.
 revoke all on trips, members, expenses, expense_splits, trip_memberships, trip_invitations, user_profiles from public, anon, authenticated;
 grant select on trips, members, expenses, expense_splits, trip_memberships, trip_invitations, user_profiles to authenticated;
@@ -1125,7 +1185,7 @@ begin
   for app_function in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = any(array[
       'sync_user_profile', 'preferred_display_name', 'trip_home_summaries', 'trip_ledger', 'is_trip_member',
-      'is_trip_admin', 'is_trip_owner', 'ensure_trip_member_record',
+      'leave_trip', 'pending_trip_requests', 'my_join_requests', 'decide_trip_invitation', 'is_trip_owner', 'ensure_trip_member_record',
       'update_my_display_name', 'create_trip_with_owner', 'set_trip_archived',
       'create_trip_invitation', 'trip_invitation_history', 'accept_trip_invitation', 'remove_trip_member', 'update_trip_member_role',
       'save_expense_with_splits', 'delete_expense_with_permission'])
